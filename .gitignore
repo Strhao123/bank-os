@@ -1,6 +1,27 @@
-# SQLite 数据库和备份
-data/
+# SQLite 数据库：只管理主数据库
+data/*
+!data/ledger.db
+
 *.db
+!data/ledger.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 环境变量和敏感配置
+.env
+.env.*
+!.env.example
+
+# 虚拟环境
+venv/# SQLite 备份文件（保留主数据库 ledger.db）
+*.db
+!data/ledger.db
 *.db-wal
 *.db-shm
 *.sqlite
@@ -17,6 +38,11 @@ __pycache__/
 
 # 虚拟环境
 venv/
+.venv/
+
+# 日志和临时文件
+*.log
+*.tmp
 .venv/
 
 # 日志和临时文件
