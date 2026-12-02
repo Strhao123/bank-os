@@ -1,2 +1,18 @@
 /* Page-specific styling hooks; intentionally small and separate from common.css */
 #dailyChart{width:100%;display:block}.account-card.inactive{opacity:.55}.empty-state.hidden{display:none}.file-drop input{max-width:100%}
+
+
+/* 银行卡分类展示 */
+.account-classification{background:#fff;border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:18px}
+.account-filter-bar{display:flex;gap:8px;flex-wrap:wrap}
+.account-filter{border:1px solid var(--line);background:#fff;color:#66738a;border-radius:20px;padding:8px 13px;font-size:12px}
+.account-filter span{display:inline-block;margin-left:5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.account-filter.active{background:var(--primary-soft);border-color:#dce3ff;color:var(--primary);font-weight:600}
+.account-classification-summary{font-size:12px;color:var(--muted);margin-top:11px}
+.account-groups{display:flex;flex-direction:column;gap:18px}
+.account-bank-group{background:transparent}
+.account-bank-heading{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px;padding:0 2px}
+.account-bank-heading>div{display:flex;align-items:center;gap:10px}
+.account-bank-heading strong{font-size:15px}
+.account-bank-heading span{font-size:11px;color:var(--muted);background:#eef1f6;border-radius:12px;padding:4px 8px}
+@media(max-width:720px){.account-filter-bar{gap:6px}.account-filter{padding:7px 10px}}

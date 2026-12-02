@@ -1,5 +1,17 @@
 {% extends 'base.html' %}{% block title %}银行卡管理{% endblock %}{% block page_heading %}银行卡管理{% endblock %}{% block page_description %}管理借记卡、信用卡及余额设置{% endblock %}{% block content %}
-<div class="toolbar"><div class="subtle">支持手动维护或按账单自动更新余额</div><button class="btn btn-primary" onclick="openAccountForm()">＋ 添加账户</button></div><div id="accountsList" class="account-grid"></div>
+<div class="toolbar"><div class="subtle">支持手动维护或按账单自动更新余额</div><button class="btn btn-primary" onclick="openAccountForm()">＋ 添加账户</button></div>
+<div class="account-classification">
+  <div class="account-filter-bar" id="accountFilters">
+    <button type="button" class="account-filter active" data-filter="all">全部银行卡 <span id="countAll">0</span></button>
+    <button type="button" class="account-filter" data-filter="debit">借记卡 <span id="countDebit">0</span></button>
+    <button type="button" class="account-filter" data-filter="credit">信用卡 <span id="countCredit">0</span></button>
+    <button type="button" class="account-filter" data-filter="I类卡">I类卡 <span id="countClass1">0</span></button>
+    <button type="button" class="account-filter" data-filter="II类卡">II类卡 <span id="countClass2">0</span></button>
+    <button type="button" class="account-filter" data-filter="III类卡">III类卡 <span id="countClass3">0</span></button>
+  </div>
+  <div class="account-classification-summary" id="accountSummary"></div>
+</div>
+<div id="accountsList" class="account-groups"></div>
 <div class="modal-backdrop" id="accountModal"><div class="modal"><div class="modal-head"><h3 id="accountModalTitle">添加账户</h3><button class="close-btn" onclick="closeModal('accountModal')">×</button></div><form id="accountForm"><input type="hidden" id="accountId"><div class="form-grid"><label>银行/机构名称<input id="bankName" required placeholder="例如：招商银行"></label><label>账户名称<input id="cardName" required placeholder="例如：日常消费卡"></label><label>银行卡号<input id="cardNumber" inputmode="numeric" autocomplete="off" maxlength="23" placeholder="输入银行卡号（可留空）"></label><label>账户类型<select id="cardType"><option value="debit">借记卡</option><option value="credit">信用卡</option></select></label><label id="debitClassWrap">借记卡类别<select id="debitClass"><option>I类卡</option><option>II类卡</option><option>III类卡</option></select></label><label>余额管理<select id="balanceMode"><option value="auto">自动管理（交易联动）</option><option value="manual">手动管理（不联动）</option></select></label><label id="balanceWrap">当前余额<input type="number" step="0.01" id="balance" value="0"></label><label id="creditLimitWrap" class="hidden">信用额度<input type="number" step="0.01" id="creditLimit" value="0"></label><label id="creditUsedWrap" class="hidden">当前已用额度/欠款<input type="number" step="0.01" id="creditUsed" value="0"></label><label class="full">用途备注<textarea id="purpose" placeholder="如：工资卡、储蓄、生活开销"></textarea></label><label class="checkbox-line full"><input type="checkbox" id="accountActive" checked>启用账户</label></div><div class="modal-actions"><button type="button" class="btn btn-secondary" onclick="closeModal('accountModal')">取消</button><button type="submit" class="btn btn-primary">保存</button></div></form></div></div>
 <div class="modal-backdrop" id="adjustModal"><div class="modal modal-small"><div class="modal-head"><h3>校准账户余额</h3><button class="close-btn" onclick="closeModal('adjustModal')">×</button></div><form id="adjustForm"><input type="hidden" id="adjustId"><div id="adjustFields"></div><div class="modal-actions"><button type="button" class="btn btn-secondary" onclick="closeModal('adjustModal')">取消</button><button class="btn btn-primary">保存校准</button></div></form></div></div>
 {% endblock %}{% block extra_js %}<script src="{{ url_for('static',filename='js/accounts.js') }}"></script><script>initAccounts();</script>{% endblock %}
