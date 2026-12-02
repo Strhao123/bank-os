@@ -335,4 +335,4 @@ def import_csv():
     except Exception as e: return jsonify(error=f'导入失败：{e}'),400
 
 if __name__=='__main__':
-    app.run(host='0.0.0.0',port=5009)
+    app.run(host='0.0.0.0', port=5009, debug=True, use_reloader=True)
