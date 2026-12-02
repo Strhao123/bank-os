@@ -1,0 +1,24 @@
+# SQLite 数据库和备份
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 环境变量和敏感配置
+.env
+.env.*
+!.env.example
+
+# 虚拟环境
+venv/
+.venv/
+
+# 日志和临时文件
+*.log
+*.tmp

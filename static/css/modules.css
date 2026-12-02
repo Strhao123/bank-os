@@ -1,0 +1,2 @@
+/* Page-specific styling hooks; intentionally small and separate from common.css */
+#dailyChart{width:100%;display:block}.account-card.inactive{opacity:.55}.empty-state.hidden{display:none}.file-drop input{max-width:100%}
