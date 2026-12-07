@@ -1,6 +1,57 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}个人财务管理{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static',filename='css/common.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='css/modules.css') }}">
-{% block extra_css %}{% endblock %}</head><body><div class="app-container"><aside class="sidebar"><div class="brand"><div class="brand-mark">💰</div><div><b>我的财务</b><small>PERSONAL FINANCE</small></div></div><nav class="nav-menu">
-<a class="nav-item {% if request.path=='/' %}active{% endif %}" href="/"><span>📊</span>财务总览</a><a class="nav-item {% if request.path=='/accounts' %}active{% endif %}" href="/accounts"><span>🏦</span>银行卡管理</a><a class="nav-item {% if request.path=='/transactions' %}active{% endif %}" href="/transactions"><span>🧾</span>收支账单</a><a class="nav-item {% if request.path=='/transfers' %}active{% endif %}" href="/transfers"><span>🔄</span>转账管理</a><a class="nav-item {% if request.path=='/analytics' %}active{% endif %}" href="/analytics"><span>📈</span>财务统计</a><a class="nav-item {% if request.path=='/imports' %}active{% endif %}" href="/imports"><span>📥</span>账单导入</a></nav><div class="sidebar-bottom"><span class="green-dot"></span>数据保存在本地</div></aside><main class="main-content"><header class="topbar"><div><h1>{% block page_heading %}财务总览{% endblock %}</h1><p>{% block page_description %}记录、管理和了解你的个人财务{% endblock %}</p></div><div class="secure-pill">🔒 本地账本</div></header><section class="page-content">{% block content %}{% endblock %}</section></main></div>
-<script src="{{ url_for('static',filename='js/common.js') }}"></script>{% block extra_js %}{% endblock %}</body></html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}个人账本{% endblock %}</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/common.css') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/modules.css') }}">
+{% block extra_css %}{% endblock %}
+</head>
+<body>
+<div class="app-container">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">账</div>
+      <div class="brand-text"><b>个人账本</b><small>PERSONAL LEDGER</small></div>
+    </div>
+    <nav class="nav-menu">
+      <a class="nav-item {% if request.path=='/' %}active{% endif %}" href="/">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></span>
+        <span class="nav-label">总览</span>
+      </a>
+      <a class="nav-item {% if request.path=='/accounts' %}active{% endif %}" href="/accounts">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></span>
+        <span class="nav-label">银行卡</span>
+      </a>
+      <a class="nav-item {% if request.path=='/transactions' %}active{% endif %}" href="/transactions">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><line x1="9" y1="6" x2="21" y2="6"/><line x1="9" y1="12" x2="21" y2="12"/><line x1="9" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></span>
+        <span class="nav-label">账单</span>
+      </a>
+      <a class="nav-item {% if request.path=='/transfers' %}active{% endif %}" href="/transfers">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><polyline points="17 2 21 6 17 10"/><path d="M3 12V9a3 3 0 0 1 3-3h15"/><polyline points="7 22 3 18 7 14"/><path d="M21 12v3a3 3 0 0 1-3 3H3"/></svg></span>
+        <span class="nav-label">转账</span>
+      </a>
+      <a class="nav-item {% if request.path=='/analytics' %}active{% endif %}" href="/analytics">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span>
+        <span class="nav-label">统计</span>
+      </a>
+    </nav>
+    <div class="sidebar-bottom"><span class="dot"></span>数据仅保存在本机</div>
+  </aside>
+  <main class="main-content">
+    <header class="topbar">
+      <div>
+        <h1>{% block page_heading %}总览{% endblock %}</h1>
+        <p>{% block page_description %}记录、管理并理解你的个人财务{% endblock %}</p>
+      </div>
+      <div class="topbar-meta">{% block page_actions %}{% endblock %}<button class="btn btn-secondary lock-btn" type="button" onclick="lockSite()" title="立即锁定网站，需重新输入密码">锁定网站</button></div>
+    </header>
+    <section class="page-content">{% block content %}{% endblock %}</section>
+  </main>
+</div>
+<script src="{{ url_for('static',filename='js/common.js') }}"></script>
+{% block extra_js %}{% endblock %}
+</body>
+</html>

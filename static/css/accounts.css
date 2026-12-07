@@ -1,0 +1,605 @@
+/* ============================================================
+   银行卡管理页 —— 克制型账户管理界面
+   浅中性底 · 细描边 · 小圆角 · 等宽数字 · 图片完整不裁剪
+   ============================================================ */
+
+/* ---------- 控制区：指标 + 筛选整合为一块 ---------- */
+.acc-control{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);margin-bottom:14px;overflow:hidden;
+}
+.acc-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.acc-metric{
+  display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
+  padding:11px 16px;border-left:1px solid var(--line);min-width:0;
+}
+.acc-metric:first-child{border-left:0}
+.acc-metric span{font-size:11.5px;color:var(--text-2);white-space:nowrap}
+.acc-metric strong{
+  font-size:16px;font-weight:600;letter-spacing:-.01em;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.acc-metric em{font-style:normal;font-size:11px;color:var(--text-3)}
+
+.acc-bar{display:flex;align-items:center;gap:10px;padding:9px 12px;flex-wrap:wrap}
+.acc-filters{display:flex;align-items:center;gap:2px;flex:1 1 420px;min-width:0;flex-wrap:wrap}
+.acc-chip{
+  display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 9px;
+  border:1px solid transparent;border-radius:var(--radius-sm);background:none;
+  color:var(--text-2);font-size:12px;white-space:nowrap;
+}
+.acc-chip:hover{background:var(--surface-2);color:var(--text)}
+.acc-chip b{font-weight:400;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.acc-chip.active{background:var(--accent-soft);border-color:#cfe0ee;color:var(--accent);font-weight:600}
+.acc-chip.active b{color:var(--accent);font-weight:500}
+.acc-chip.is-zero{color:#a8adb5}
+.acc-chip.is-zero b{color:#bfc4cb}
+
+.acc-tools{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.acc-toggle{
+  height:27px;padding:0 9px;border:1px solid var(--line-2);border-radius:var(--radius-sm);
+  background:var(--surface);color:var(--text-3);font-size:11.5px;white-space:nowrap;
+}
+.acc-toggle:hover{color:var(--text-2)}
+.acc-toggle.on{background:#f1f3f5;color:var(--text);border-color:var(--line-2)}
+.acc-search{position:relative;display:flex;align-items:center}
+.acc-search svg{
+  position:absolute;left:8px;width:14px;height:14px;
+  stroke:var(--text-3);fill:none;stroke-width:1.7;pointer-events:none;
+}
+.acc-search input{height:29px;width:172px;padding:0 9px 0 27px;font-size:12.5px}
+.acc-search input:focus{width:200px}
+.acc-view{display:flex;border:1px solid var(--line-2);border-radius:var(--radius-sm);overflow:hidden}
+.acc-view button{
+  width:30px;height:27px;display:grid;place-items:center;
+  border:0;background:var(--surface);color:var(--text-3);
+}
+.acc-view button+button{border-left:1px solid var(--line-2)}
+.acc-view button:hover{color:var(--text)}
+.acc-view button.on{background:#f1f3f5;color:var(--text)}
+.acc-view svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6}
+
+/* ---------- 结果摘要 ---------- */
+.acc-summary{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin:0 2px 10px;font-size:11.5px;color:var(--text-3);flex-wrap:wrap;
+}
+.acc-summary .acc-fold-all{
+  border:0;background:none;color:var(--text-2);font-size:11.5px;
+  padding:2px 4px;border-radius:3px;
+}
+.acc-summary .acc-fold-all:hover{background:var(--surface-2);color:var(--text)}
+
+/* ---------- 机构分组 ---------- */
+.acc-groups{display:flex;flex-direction:column;gap:16px}
+.acc-group{min-width:0}
+.acc-group-head{
+  display:flex;align-items:center;gap:7px;
+  padding:5px 2px 7px;margin-bottom:9px;border-bottom:1px solid var(--line);
+  cursor:pointer;user-select:none;
+}
+.acc-group-head .chev{
+  width:14px;height:14px;flex:0 0 auto;display:grid;place-items:center;
+  color:var(--text-3);transition:transform .15s;
+}
+.acc-group-head .chev svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2}
+.acc-group.collapsed .chev{transform:rotate(-90deg)}
+.acc-group-head b{font-size:12.5px;font-weight:600}
+.acc-group-head small{font-size:11px;color:var(--text-3)}
+.acc-group-head .acc-group-sum{
+  margin-left:auto;font-size:11.5px;color:var(--text-3);
+  font-variant-numeric:tabular-nums;
+}
+.acc-group.collapsed .acc-items{display:none}
+
+.acc-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:start}
+
+/* ---------- 账户卡面：统一 1.586 比例，悬停展开详情 ---------- */
+.acc-card{
+  --face-r:10px;
+  position:relative;min-width:0;outline:none;
+  border-radius:var(--face-r);background:#eef0f3;
+  container-type:inline-size;
+  box-shadow:0 1px 2px rgba(17,24,39,.07),0 2px 7px rgba(17,24,39,.045);
+  transition:transform .26s cubic-bezier(.2,.7,.3,1),box-shadow .26s cubic-bezier(.2,.7,.3,1);
+}
+.acc-card:hover{transform:translateY(-3px);box-shadow:0 7px 20px rgba(17,24,39,.13)}
+.acc-card:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.acc-face{position:relative;aspect-ratio:1.586/1;border-radius:inherit;overflow:hidden}
+
+/* 有封面：铺满卡面，点开可看完整原图 */
+.acc-face-media{position:absolute;inset:0;cursor:zoom-in}
+.acc-face-media img{
+  width:100%;height:100%;object-fit:cover;display:block;
+  transform:scale(1);transition:transform .55s cubic-bezier(.2,.7,.3,1);
+}
+.acc-card:hover .acc-face-media img{transform:scale(1.045)}
+/* 压暗层：保证左下角文字在任何照片上都可读 */
+.acc-face-media::after{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,rgba(9,12,17,.20) 0%,rgba(9,12,17,.02) 36%,rgba(8,11,16,.66) 100%);
+  transition:opacity .26s ease;
+}
+.acc-card:hover .acc-face-media::after{opacity:.5}
+
+/* 无封面：按机构生成渐变卡面 */
+.acc-face-grad{
+  position:absolute;inset:0;
+  background:
+    radial-gradient(122% 92% at 84% 6%,rgba(255,255,255,.20),rgba(255,255,255,0) 60%),
+    linear-gradient(136deg,var(--g1) 0%,var(--g2) 100%);
+}
+.acc-face-chip{
+  position:absolute;left:16px;top:15px;z-index:2;
+  width:29px;height:21px;border-radius:4px;
+  background:
+    linear-gradient(90deg,transparent 31%,rgba(92,70,26,.42) 31%,rgba(92,70,26,.42) 34%,transparent 34%,
+                    transparent 66%,rgba(92,70,26,.42) 66%,rgba(92,70,26,.42) 69%,transparent 69%),
+    linear-gradient(180deg,transparent 46%,rgba(92,70,26,.4) 46%,rgba(92,70,26,.4) 54%,transparent 54%),
+    linear-gradient(135deg,#F2E6BE 0%,#D6BC72 38%,#EBDCA8 56%,#B2914A 100%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.42),inset 0 0 0 2px rgba(120,96,32,.18),0 1px 2px rgba(0,0,0,.18);
+}
+.acc-face-emblem{
+  position:absolute;right:15px;bottom:14px;z-index:2;
+  width:26px;height:26px;border-radius:50%;
+  display:grid;place-items:center;
+  border:1px solid rgba(255,255,255,.34);
+  background:rgba(255,255,255,.07);
+  color:rgba(255,255,255,.8);font-size:11px;font-weight:600;
+  user-select:none;
+}
+
+/* 常态层：类型标签 + 别名 + 机构尾号 */
+.acc-min{
+  position:absolute;inset:0;z-index:3;padding:13px 15px 12px;
+  display:flex;flex-direction:column;justify-content:space-between;
+  pointer-events:none;
+}
+.acc-min-top{display:flex;justify-content:flex-end}
+.acc-min-badge{
+  height:20px;padding:0 7px;border-radius:4px;
+  display:inline-flex;align-items:center;
+  font-size:10.5px;white-space:nowrap;
+  background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.26);
+  color:#fff;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);
+}
+.acc-min-id{min-width:0;padding-right:44px}
+.acc-min-id b{
+  display:block;font-size:15px;font-weight:600;color:#fff;letter-spacing:-.005em;
+  text-shadow:0 1px 8px rgba(8,10,14,.38);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.acc-min-id span{
+  display:block;margin-top:3px;font-size:11px;color:rgba(255,255,255,.82);
+  font-variant-numeric:tabular-nums;letter-spacing:.02em;
+  text-shadow:0 1px 6px rgba(8,10,14,.32);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+
+/* 悬停详情层：深色毛玻璃 */
+.acc-detail{
+  position:absolute;inset:0;z-index:5;padding:13px 14px 11px;
+  display:flex;flex-direction:column;gap:5px;
+  color:#fff;
+  background:linear-gradient(180deg,rgba(14,17,23,.44) 0%,rgba(11,13,18,.76) 52%,rgba(8,10,14,.89) 100%);
+  -webkit-backdrop-filter:blur(18px) saturate(1.25);backdrop-filter:blur(18px) saturate(1.25);
+  opacity:0;transform:translateY(10px);pointer-events:none;
+  transition:opacity .24s ease,transform .28s cubic-bezier(.2,.7,.3,1);
+}
+.acc-card:hover .acc-detail,
+.acc-card:focus-within .acc-detail,
+.acc-card.is-pinned .acc-detail{opacity:1;transform:none;pointer-events:auto}
+
+.acc-d-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.acc-d-badge{
+  height:19px;padding:0 7px;border-radius:4px;display:inline-flex;align-items:center;
+  font-size:10.5px;white-space:nowrap;
+  background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.24);color:#fff;
+}
+.acc-d-state{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:rgba(255,255,255,.74);white-space:nowrap}
+.acc-d-state i{width:5px;height:5px;border-radius:50%;background:#74D3A2;flex:0 0 auto}
+.acc-d-state.off{color:rgba(255,255,255,.5)}
+.acc-d-state.off i{background:rgba(255,255,255,.4)}
+
+.acc-d-id{min-width:0}
+.acc-d-id b{
+  display:block;font-size:13.5px;font-weight:600;line-height:1.3;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.acc-d-id span{
+  display:block;margin-top:2px;font-size:10.5px;color:rgba(255,255,255,.64);
+  font-variant-numeric:tabular-nums;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.acc-d-rule{height:1px;background:rgba(255,255,255,.14);margin:1px 0;flex:0 0 auto}
+
+.acc-d-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;justify-content:center;gap:6px}
+.acc-d-money{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.acc-d-money span{font-size:10.5px;color:rgba(255,255,255,.62);white-space:nowrap}
+.acc-d-money b{
+  font-size:19px;font-weight:600;letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.acc-d-money b.neg{color:#F2A6A2}
+.acc-d-bar{height:3px;border-radius:2px;background:rgba(255,255,255,.18);overflow:hidden;flex:0 0 auto}
+.acc-d-bar i{display:block;height:100%;border-radius:2px;background:#93B9D9}
+.acc-d-bar i.warn{background:#DFB05A}
+.acc-d-bar i.over{background:#DE8882}
+.acc-d-sub{
+  display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  font-size:10.5px;color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums;
+}
+.acc-d-sub b{font-weight:600;color:rgba(255,255,255,.88)}
+.acc-d-sub b.over{color:#F2A6A2}
+
+.acc-d-note{
+  font-size:10.5px;color:rgba(255,255,255,.62);line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 0 auto;
+}
+.acc-d-ops{display:flex;align-items:center;gap:5px;flex:0 0 auto}
+.acc-d-op{
+  height:25px;padding:0 9px;border-radius:5px;
+  border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.1);
+  color:#fff;font-size:11.5px;white-space:nowrap;
+}
+.acc-d-op:hover{background:rgba(255,255,255,.22);border-color:rgba(255,255,255,.36)}
+.acc-d-op.is-icon{width:25px;padding:0;display:grid;place-items:center;letter-spacing:1px;font-size:13px;line-height:1}
+.acc-d-op.is-pin{margin-left:auto;font-size:11px;color:rgba(255,255,255,.72)}
+.acc-d-op.is-pin.on{color:#fff;background:rgba(255,255,255,.24)}
+
+/* 卡面较窄时收紧一档，避免详情层把备注挤掉 */
+@container (max-width:339px){
+  .acc-detail{padding:11px 12px 10px;gap:4px}
+  .acc-d-money b{font-size:17px}
+  .acc-d-note{display:none}
+  .acc-d-op{height:23px;padding:0 7px;font-size:11px}
+}
+@container (min-width:430px){
+  .acc-detail{padding:16px 18px 14px;gap:6px}
+  .acc-d-money b{font-size:21px}
+  .acc-min-id b{font-size:16px}
+}
+/* 单列大卡：整体放大一档，避免大字卡片配小字 */
+@container (min-width:480px){
+  .acc-min{padding:18px 20px 16px}
+  .acc-min-badge{height:22px;font-size:11.5px;padding:0 8px}
+  .acc-min-id b{font-size:19px}
+  .acc-min-id span{font-size:12.5px;margin-top:4px}
+  .acc-face-chip{width:34px;height:25px;left:20px;top:18px}
+  .acc-face-emblem{width:30px;height:30px;font-size:12px;right:18px;bottom:16px}
+  .acc-detail{padding:20px 22px 17px;gap:8px}
+  /* 大卡留白更多，内容贴着分隔线排才不显断裂 */
+  .acc-d-body{justify-content:flex-start;padding-top:2px}
+  .acc-d-badge{height:21px;font-size:11.5px}
+  .acc-d-id b{font-size:15.5px}
+  .acc-d-id span{font-size:11.5px}
+  .acc-d-money span{font-size:12.5px}
+  .acc-d-money b{font-size:25px}
+  .acc-d-sub{font-size:12.5px}
+  .acc-d-note{font-size:12px}
+  .acc-d-op{height:29px;font-size:12.5px}
+  .acc-d-op.is-icon{width:29px}
+}
+
+/* 停用：色彩收敛，不靠遮挡表达 */
+.acc-card.is-off .acc-face-grad{filter:saturate(.38) brightness(.96)}
+.acc-card.is-off .acc-face-media img{filter:saturate(.45) brightness(.94)}
+.acc-card.is-off .acc-min-badge{background:rgba(255,255,255,.12)}
+
+/* ---------- 排序模式 ---------- */
+.acc-items.is-sorting .acc-card{cursor:grab;transform:none !important;box-shadow:0 1px 2px rgba(17,24,39,.07)}
+.acc-items.is-sorting .acc-card:hover{transform:none}
+.acc-items.is-sorting .acc-detail{opacity:0 !important;transform:translateY(8px);pointer-events:none !important}
+.acc-items.is-sorting .acc-face-media img{transform:none !important}
+.acc-items.is-sorting .acc-face-media::after{opacity:1}
+.acc-items.is-sorting .acc-card:focus-visible{outline:0}
+/* 被拖的卡脱离布局（DOM 保留，否则拖拽会中断），位置交给虚线占位槽 */
+.acc-card.is-drag{
+  position:absolute;top:0;left:0;
+  width:0;height:0;min-width:0;min-height:0;
+  opacity:0;pointer-events:none;overflow:hidden;
+}
+.acc-drop-slot{
+  border-radius:var(--face-r,10px);
+  border:2px dashed rgba(30,86,135,.46);
+  background:rgba(30,86,135,.055);
+  aspect-ratio:1.586/1;
+  pointer-events:none;
+}
+/* 机构占位槽：整行宽、高度与被拖的组一致 */
+.acc-drop-slot.is-group{
+  width:100%;aspect-ratio:auto;min-height:56px;
+  border-radius:8px;
+}
+/* 松手不会落在这里（拖出了本组范围） */
+.acc-drop-slot.is-off{
+  border-color:rgba(17,24,39,.16);
+  background:rgba(17,24,39,.025);
+  opacity:.5;
+}
+
+/* 被拖走的机构也脱离布局，其余组照常让位 */
+.acc-group.is-drag{
+  position:absolute;width:0;height:0;overflow:hidden;
+  opacity:0;pointer-events:none;
+}
+
+/* ---------- 排序模式下的机构标题 ---------- */
+#accountsList.sort-mode .acc-group-head{
+  cursor:grab;border-bottom-color:#cfd8e3;
+  padding-left:2px;border-radius:4px;
+  transition:background .15s;
+}
+#accountsList.sort-mode .acc-group-head:hover{background:#f1f5f9}
+#accountsList.sort-mode .acc-group-head:active{cursor:grabbing}
+#accountsList.sort-mode .acc-group-head .chev{display:none}
+.acc-group-grip{
+  width:14px;height:14px;flex:0 0 auto;display:grid;place-items:center;
+  color:#9aa3af;
+}
+.acc-group-grip svg{width:14px;height:14px;fill:currentColor}
+#accountsList.sort-mode .acc-group-head:hover .acc-group-grip{color:var(--accent)}
+#accountsList.sort-mode .acc-group-head:focus-visible{outline:2px solid rgba(30,86,135,.4);outline-offset:1px}
+
+/* ---------- 工具条上的排序按钮与提示 ---------- */
+.acc-sort{
+  display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 9px;
+  border:1px solid var(--line-2);border-radius:var(--radius-sm);
+  background:var(--surface);color:var(--text-2);font-size:11.5px;white-space:nowrap;
+}
+.acc-sort:hover{color:var(--text)}
+.acc-sort svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+.acc-sort.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.acc-sort.on:hover{background:var(--accent-hover)}
+.acc-sort-tip{
+  display:none;align-items:center;gap:7px;
+  margin:0 2px 10px;font-size:11.5px;color:var(--text-2);
+}
+.acc-sort-tip.on{display:flex}
+.acc-sort-tip i{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:0 0 auto}
+.acc-sort-tip em{font-style:normal;color:var(--text-3)}
+.acc-sort-tip kbd{
+  font-family:inherit;font-size:11px;padding:1px 4px;border-radius:3px;
+  border:1px solid var(--line-2);background:var(--surface-2);color:var(--text-2);
+}
+
+/* 卡片底部：状态 + 克制的操作组 */
+.acc-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding:7px 8px 7px 14px;border-top:1px solid var(--line);background:#fdfdfe;
+}
+.acc-state{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-2);white-space:nowrap}
+.acc-state i{width:5px;height:5px;border-radius:50%;background:var(--income);flex:0 0 auto}
+.acc-state.off{color:var(--text-3)}
+.acc-state.off i{background:#c6cad0}
+.acc-ops{display:flex;align-items:center;gap:1px}
+.acc-op{
+  height:26px;padding:0 7px;border:0;border-radius:var(--radius-sm);background:none;
+  color:var(--text-2);font-size:11.5px;white-space:nowrap;
+}
+.acc-op:hover{background:#f1f3f5;color:var(--text)}
+.acc-op-more{width:26px;padding:0;display:grid;place-items:center;color:var(--text-3)}
+.acc-op-more svg{width:14px;height:14px;fill:currentColor}
+
+/* 更多操作浮层 */
+.acc-more{position:relative;display:flex}
+.acc-menu{
+  position:absolute;right:0;bottom:calc(100% + 5px);z-index:30;
+  min-width:118px;padding:4px;display:none;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);
+  box-shadow:0 6px 18px rgba(17,24,39,.09);
+}
+.acc-menu.open{display:block}
+.acc-menu button{
+  display:block;width:100%;padding:6px 8px;border:0;border-radius:3px;background:none;
+  text-align:left;font-size:12px;color:var(--text-2);
+}
+.acc-menu button:hover{background:var(--surface-2);color:var(--text)}
+.acc-menu button.danger{color:var(--expense)}
+.acc-menu button.danger:hover{background:#fbf5f5}
+
+/* ---------- 列表视图 ---------- */
+/* 列表与分组头复用的标签、额度条 */
+.acc-tag{
+  justify-self:start;flex:0 0 auto;padding:1px 6px;border-radius:3px;border:1px solid var(--line);
+  background:var(--surface-2);color:var(--text-2);font-size:10.5px;white-space:nowrap;
+}
+.acc-tag.credit{background:#fbf3f3;border-color:#efdcdc;color:var(--expense)}
+.acc-tag.wechat{background:#f2f7f3;border-color:#dde9e0;color:#3d7358}
+.acc-tag.alipay{background:#f2f6fa;border-color:#dce5ee;color:#2f5f92}
+.acc-track{height:4px;margin:5px 0 4px;background:#eceef1;border-radius:2px;overflow:hidden}
+.acc-fill{display:block;height:100%;background:var(--accent);border-radius:2px}
+.acc-fill.warn{background:#b4832a}
+.acc-fill.over{background:var(--expense)}
+
+.acc-items.is-list{grid-template-columns:minmax(0,1fr);gap:6px}
+.acc-row{
+  display:grid;align-items:center;gap:14px;
+  grid-template-columns:60px minmax(0,1.7fr) 60px 100px minmax(126px,1fr) 58px 84px;
+  padding:8px 10px 8px 12px;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);
+  min-width:0;
+}
+.acc-row:hover{border-color:#d5d9df}
+.acc-row.is-off{background:#fcfcfd}
+.acc-row.is-off .acc-row-thumb,
+.acc-row.is-off .acc-row-id{opacity:.62}
+.acc-row-thumb{
+  width:60px;height:38px;display:grid;place-items:center;overflow:hidden;
+  background:#f3f4f6;border:1px solid var(--line);border-radius:3px;
+}
+.acc-row-thumb img{height:100%;width:auto;max-width:100%;object-fit:contain;display:block;cursor:zoom-in}
+.acc-row-thumb span{font-size:11px;font-weight:600;color:#aab0b9;letter-spacing:.04em}
+.acc-row-id{min-width:0}
+.acc-row-id b{
+  display:block;font-size:13px;font-weight:600;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.acc-row-id small{
+  display:block;margin-top:1px;font-size:11px;color:var(--text-3);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.acc-row-bal{
+  text-align:right;font-size:13.5px;font-weight:600;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.acc-row-limit{min-width:0}
+.acc-row-limit .acc-track{margin:3px 0 3px}
+.acc-row-limit small{
+  display:block;font-size:10.5px;color:var(--text-3);
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.acc-row-limit small.none{color:var(--text-3)}
+.acc-row .acc-foot{padding:0;border:0;background:none;justify-content:flex-end}
+.acc-row .acc-state{display:none}
+
+/* ---------- 空状态 ---------- */.acc-empty{
+  padding:44px 18px;text-align:center;background:var(--surface);
+  border:1px solid var(--line);border-radius:var(--radius);
+}
+.acc-empty b{display:block;font-size:13px;font-weight:600;margin-bottom:5px}
+.acc-empty p{margin:0;font-size:12px;color:var(--text-3)}
+
+/* ---------- 轻提示 ---------- */
+.acc-toast{
+  position:fixed;left:50%;bottom:28px;z-index:95;
+  transform:translate(-50%,10px);
+  padding:7px 14px;border-radius:var(--radius);
+  background:rgba(17,24,39,.9);color:#fff;font-size:12px;white-space:nowrap;
+  opacity:0;pointer-events:none;
+  transition:opacity .2s ease,transform .2s ease;
+}
+.acc-toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* ---------- 确认框 ---------- */
+.acc-confirm-backdrop{
+  position:fixed;inset:0;z-index:75;display:none;align-items:center;justify-content:center;
+  background:rgba(17,24,39,.4);padding:18px;
+}
+.acc-confirm-backdrop.open{display:flex}
+.acc-confirm{
+  width:min(390px,100%);background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px 20px;
+  box-shadow:0 12px 32px rgba(17,24,39,.14);
+}
+.acc-confirm h4{margin:0 0 7px;font-size:14px}
+.acc-confirm p{margin:0;font-size:12.5px;color:var(--text-2);line-height:1.7}
+.acc-confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+
+/* ---------- 表单弹窗 ---------- */
+.acc-form-section{border:0;padding:0;margin:0 0 18px}
+.acc-form-section>legend{
+  padding:0 0 8px;margin:0 0 12px;width:100%;
+  font-size:11px;letter-spacing:.06em;color:var(--text-3);
+  border-bottom:1px solid var(--line);text-transform:uppercase;
+}
+.acc-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px 14px}
+.acc-field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text-2);min-width:0}
+.acc-field input,.acc-field select,.acc-field textarea{width:100%}
+.acc-field .field-hint{margin-top:-1px}
+.acc-field.full{grid-column:1/-1}
+.acc-switch{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text-2)}
+
+/* 封面选择与完整预览 */
+.acc-cover-field{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap}
+.acc-cover-preview{
+  width:258px;height:auto;flex:0 0 auto;display:block;
+  border:1px solid var(--line);border-radius:var(--radius-sm);
+  background:#f3f4f6;overflow:hidden;
+  font-size:11px;color:var(--text-3);line-height:1.5;
+  padding:0;
+}
+.acc-cover-preview img{display:block;width:100%;height:auto;max-height:260px;object-fit:contain}
+.acc-cover-preview .ph{padding:26px 10px;text-align:center}
+.acc-cover-side{display:flex;flex-direction:column;gap:7px;min-width:190px;flex:1}
+.acc-cover-side .row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.acc-file-btn{position:relative;overflow:hidden}
+.acc-file-btn input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+
+/* 图片放大查看 */
+.acc-lightbox{
+  position:fixed;inset:0;z-index:85;display:none;align-items:center;justify-content:center;
+  background:rgba(15,19,26,.86);padding:32px;
+}
+.acc-lightbox.open{display:flex}
+.acc-lightbox img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.acc-lightbox button{
+  position:absolute;top:14px;right:16px;width:32px;height:32px;
+  display:grid;place-items:center;border:1px solid rgba(255,255,255,.28);
+  border-radius:50%;background:rgba(255,255,255,.1);color:#fff;font-size:18px;line-height:1;
+}
+.acc-lightbox button:hover{background:rgba(255,255,255,.2)}
+
+/* ---------- 触屏与降低动效 ---------- */
+/* 桌面端本来就能悬停，固定按钮是多余的 */
+@media (hover:hover){
+  .acc-d-op.is-pin{display:none}
+}
+/* 触屏：没有可靠的 hover，改为点按固定；拖拽排序在 iOS 不可用，改用菜单/键盘 */
+@media (hover:none){
+  .acc-sort{display:none}
+  .acc-sort-tip{display:none !important}
+  .acc-card:hover{transform:none;box-shadow:0 1px 2px rgba(17,24,39,.07)}
+  .acc-card:hover .acc-detail{opacity:0;transform:translateY(10px);pointer-events:none}
+  .acc-card:hover .acc-face-media img{transform:none}
+  .acc-card:hover .acc-face-media::after{opacity:1}
+  .acc-card.is-pinned{transform:none}
+  .acc-card.is-pinned .acc-detail{opacity:1;transform:none;pointer-events:auto}
+  .acc-d-op{height:30px}
+}
+@media (prefers-reduced-motion:reduce){
+  .acc-card,.acc-detail,.acc-toast,.acc-face-media img{transition:none}
+}
+
+/* ---------- 响应式 ---------- */
+@media(max-width:1240px){
+  .acc-row{grid-template-columns:56px minmax(0,1.6fr) 62px 96px minmax(110px,1fr) 78px}
+  .acc-row .acc-state{display:none}
+}
+@media(max-width:1000px){
+  .acc-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .acc-metric{padding:10px 12px;flex-direction:column;align-items:flex-start;gap:3px}
+  .acc-metric strong{font-size:15px}
+  .acc-bar{padding:8px 10px}
+  .acc-search input{width:148px}
+  .acc-search input:focus{width:172px}
+  .acc-row{grid-template-columns:52px minmax(0,1.4fr) 58px 88px 76px}
+  .acc-row-limit{display:none}
+}
+@media(max-width:760px){
+  .acc-metrics{grid-template-columns:1fr}
+  .acc-metric{
+    flex-direction:row;align-items:baseline;justify-content:space-between;
+    border-left:0;border-top:1px solid var(--line);padding:9px 13px;
+  }
+  .acc-metric:first-child{border-top:0}
+  .acc-bar{flex-direction:column;align-items:stretch;gap:8px;padding:9px 10px}
+  /* 纵向排列时 flex-basis 会变成高度，必须重置 */
+  .acc-filters{flex:0 0 auto;gap:1px}
+  .acc-chip{height:26px;padding:0 8px;font-size:11.5px}
+  .acc-tools{justify-content:space-between;flex:0 0 auto}
+  .acc-search{flex:1 1 auto;min-width:0}
+  .acc-search input,.acc-search input:focus{width:100%}
+  .acc-items{grid-template-columns:minmax(0,1fr);gap:10px}
+  .acc-row{
+    grid-template-columns:52px minmax(0,1fr) auto;
+    grid-template-areas:
+      "thumb id    bal"
+      "limit limit limit"
+      "tag   ops   ops";
+    gap:7px 10px;padding:10px 12px;
+  }
+  .acc-row-thumb{grid-area:thumb;width:52px;height:34px}
+  .acc-row-id{grid-area:id}
+  .acc-row-bal{grid-area:bal;font-size:13px;align-self:start}
+  .acc-row-limit{grid-area:limit;display:block}
+  .acc-row>.acc-tag{grid-area:tag;align-self:center}
+  .acc-row .acc-foot{grid-area:ops;justify-content:flex-end}
+  .acc-row .acc-op{height:30px;padding:0 8px}
+  .acc-form-grid{grid-template-columns:minmax(0,1fr)}
+  .acc-field.full{grid-column:auto}
+  .acc-cover-preview{width:100%}
+  .acc-cover-side{min-width:0}
+  .acc-group-head .acc-group-sum{display:none}
+}

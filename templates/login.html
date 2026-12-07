@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>解锁 · 个人账本</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/common.css') }}">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="login-brand">
+      <span class="brand-mark">账</span>
+      <h1>个人账本</h1>
+    </div>
+
+    {% if error %}<div class="login-error" role="alert">{{ error }}</div>{% endif %}
+
+    <form method="post" action="/login" autocomplete="off">
+      <input type="hidden" name="next" value="{{ next }}">
+      <input class="login-input" type="password" name="password" inputmode="numeric"
+             autocomplete="current-password" autofocus required placeholder="访问密码" aria-label="访问密码">
+      <button class="btn btn-primary login-submit" type="submit">解锁</button>
+    </form>
+  </main>
+</body>
+</html>
