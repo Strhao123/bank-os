@@ -132,6 +132,7 @@ Windows 下如仍无法连接，确认 Ollama 监听所有网卡（`OLLAMA_HOST=
 ## 数据与升级
 
 - 数据库：`data/ledger.db`；上传的封面图：`static/uploads/covers/`。
+- **真实账本数据只保留在本机，不会提交或推送到 GitHub**：`data/`、`*.db`、`.secret_key`、`.auth_token` 均在 `.gitignore` 中；`save-version.bat` 也会在提交前强制把 `data/ledger.db` 从暂存区移除。需要备份/迁移数据请用设置页的「下载备份 zip」。
 - 首次启动会自动补齐新字段（`channel`、`channel_account`、`monthly_limit`、`cover_image`、`mood`、`impulse` 等）和新表（`cooling_items`、`time_capsules`、`spending_challenges`），不会清空旧账单。
 - 迁移旧数据时请先停止旧容器，备份并复制原 `data/ledger.db` 到本项目 `data/`。
 - 账户说明：微信 / 支付宝按“电子钱包”处理，计入借记类资产，可参与转账与账单关联。
