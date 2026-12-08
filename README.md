@@ -15,9 +15,13 @@ Flask + SQLite 的本地个人财务管理系统，默认访问 http://localhost
   - 列表视图下进入排序会自动切到网格，退出后还原。
   - 筛选状态下排序只影响可见账户 / 可见机构，其余槽位不动。
   - 顺序存库并按之展示；`Alt + ↑ / ↓` 可键盘微调（组头聚焦时移动机构）。
-- **账单**：收入/支出记录，可按月或按日筛选，可关联账户，自动模式下联动余额或信用卡欠款。
+- **账单**：收入/支出记录，可按月或按日筛选，可关联账户，自动模式下联动余额或信用卡欠款；可选记录心情 emoji 与「冲动消费」标记。
 - **转账**：账户互转；借记卡/电子钱包向信用卡转账视为还款，不计入消费。
 - **财务统计**：收支结构、资产负债、额度使用；支持按月 / 按日查看，一键调用**本地 Ollama** 生成对应月份或所选日期的财务分析报告（流式输出、复制、导出）。
+- **金钱实验室**：四个偏行为观察的趣味功能——冷静室（冲动消费倒计时 + 省下钱罐 + 无支出挑战）、情绪账本（心情 × 支出 / 冲动消费 / 金钱动物人格）、平行人生（少花与复利模拟）、时间胶囊（写给未来自己的信）。
+- **AI 毒舌管家**：统计页可让本地 Ollama 用毒舌但善良的方式吐槽当月账单，纯属娱乐。
+- **设置与备份**：`/settings` 下载数据库+封面 zip、上传恢复（自动备份原库）、PWA 安装、API 文档入口。
+- **PWA**：可安装到桌面；Service Worker 只缓存静态资源，账本页面与 API 永不缓存。
 - **访问密码**：进入网站需输入密码（默认 `123456`），验证后长期保持登录；右上角「锁定网站」可立即退出并回到密码页。
 - **数据本地化**：账单与报告均在本机处理，不依赖外部服务。
 
@@ -26,6 +30,23 @@ Flask + SQLite 的本地个人财务管理系统，默认访问 http://localhost
 ## 按日查看
 
 「账单」和「财务统计」页顶部都有 **按月 / 按日** 切换。切到「按日」后选择具体日期，即可只看当天的账单、收支合计、分类结构和当日报告；「按日」偏好会记在浏览器本地。月限额始终按自然月统计，按日视图里会额外列出所选日期的消费金额。
+
+## 金钱实验室
+
+侧边栏「实验室」里是四个偏行为观察的趣味功能：
+
+- **冷静室**：想买但犹豫的东西先放进来，设置 1–30 天冷静期。冷静期内可以提前忍住，到期后才能决定「还是买了」或「忍住了」。买下会自动记一笔账单并联动账户；忍住会进入省下钱罐，记录本月/累计省下金额和连续忍住次数。下方还有自动统计的「无支出挑战」。
+- **情绪账本**：记账时可选一个心情 emoji，并可勾选「这是一笔冲动消费」。实验室里会按月份展示心情消费排行、冲动消费占比、情绪日历和一句对比洞察；不记录心情也完全不影响原有记账。顶部还会根据消费结构生成「金钱动物」人格。
+- **平行人生**：选择全部支出或某个分类，拖动「少花比例 / 年化收益率 / 模拟年数」，实时看到每月省下、N 年后本金与收益，并用 Canvas 画出按年堆叠图。只是趣味模拟，不构成投资建议。
+- **时间胶囊**：写一封给未来自己的信，设定打开日期和目标金额；到期后打开，会对比现在的净资产、期间总支出和目标完成情况。
+- **历史上的今天**：总览页随机翻一笔旧账单，优先同月同日的往年记录，看看当时的自己在花什么钱。
+
+## 设置、备份与 PWA
+
+- 右上角 ⚙ 设置页：下载 `ledger.db` + 封面的备份 zip；上传 zip 恢复数据（需要再次输入访问密码，恢复前自动备份当前数据库）。
+- PWA：在 Chrome/Edge 中打开 localhost 后可通过设置页安装到桌面；Service Worker 只缓存 CSS/JS/图标和离线页，不缓存账本页面或 API。
+- API 文档：`/api-docs` 或仓库内 [docs/API.md](docs/API.md)。
+- CI：`.github/workflows/tests.yml` 在 push / PR 时运行全部 unittest。
 
 ## 访问密码
 
@@ -111,9 +132,26 @@ Windows 下如仍无法连接，确认 Ollama 监听所有网卡（`OLLAMA_HOST=
 ## 数据与升级
 
 - 数据库：`data/ledger.db`；上传的封面图：`static/uploads/covers/`。
-- 首次启动会自动补齐新字段（`channel`、`channel_account`、`monthly_limit`、`cover_image` 等），不会清空旧账单。
+- 首次启动会自动补齐新字段（`channel`、`channel_account`、`monthly_limit`、`cover_image`、`mood`、`impulse` 等）和新表（`cooling_items`、`time_capsules`、`spending_challenges`），不会清空旧账单。
 - 迁移旧数据时请先停止旧容器，备份并复制原 `data/ledger.db` 到本项目 `data/`。
 - 账户说明：微信 / 支付宝按“电子钱包”处理，计入借记类资产，可参与转账与账单关联。
+
+## 版本保存与 GitHub 推送
+
+双击 `save-version.bat`：
+
+1. 输入版本号（例如 `v2.1`）；
+2. 自动 `git add -A`、提交、打 annotated tag；
+3. 把 `main` 分支和该版本 tag 推送到 `https://github.com/Strhao123/bank.git`。
+
+首次推送需要登录 GitHub（浏览器授权或 Personal Access Token）。如果本机使用 Clash 等本地代理，脚本会检测 `127.0.0.1:12000` 并自动设置 `HTTPS_PROXY`；代理端口不同可先设置环境变量 `GIT_PROXY`，例如：
+
+```bat
+set GIT_PROXY=http://127.0.0.1:7890
+save-version.bat
+```
+
+本地仓库已配置 `origin` 指向上述 GitHub 地址。`rollback.bat` 仍只做本地版本回滚，不涉及远程仓库。
 
 ## 测试
 
@@ -121,15 +159,19 @@ Windows 下如仍无法连接，确认 Ollama 监听所有网卡（`OLLAMA_HOST=
 python -m unittest discover -s tests -v
 ```
 
-覆盖：新增账户启用/停用状态、月限额与本月用量、渠道字段兼容、封面图上传与删除、卡片排序与机构排序接口、账单 / 统计 / 导出按日筛选、按日报告 Prompt、访问密码与锁定、导入接口已移除。
+覆盖：新增账户启用/停用状态、月限额与本月用量、渠道字段兼容、封面图上传与删除、卡片排序与机构排序接口、账单 / 统计 / 导出按日筛选、按日报告 Prompt、访问密码与锁定、金钱实验室（心情/冲动、冷静室决策与余额联动、平行人生聚合、时间胶囊、无支出挑战、金钱动物、盲盒）、AI 管家 Prompt、备份恢复与 PWA 路由、导入接口已移除。
 
 ## 目录
 
 ```
 app.py                  Flask 路由、SQLite 迁移、Ollama 流式代理
-templates/              Jinja2 页面
-static/css/             视觉规范与页面组件
-static/js/              页面逻辑（accounts.js / modules.js / transactions.js）
+templates/              Jinja2 页面（含 lab.html 金钱实验室、settings.html）
+static/css/             视觉规范与页面组件（含 lab.css / settings.css）
+static/js/              页面逻辑（accounts.js / modules.js / transactions.js / lab.js / settings.js）
+static/sw.js            Service Worker（只缓存静态资源）
+static/icons/           PWA 图标
+docs/API.md             接口文档（也可访问 /api-docs）
+.github/workflows/      GitHub Actions 测试
 static/uploads/covers/  账户封面图（运行时生成）
 tests/                  接口回归测试
 data/ledger.db          SQLite 数据库

@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from datetime import date, datetime, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +42,9 @@ class AccountApiTest(unittest.TestCase):
         conn.execute('DELETE FROM transactions')
         conn.execute('DELETE FROM accounts')
         conn.execute('DELETE FROM transfers')
+        conn.execute('DELETE FROM cooling_items')
+        conn.execute('DELETE FROM time_capsules')
+        conn.execute('DELETE FROM spending_challenges')
         conn.commit()
         conn.close()
 
@@ -56,12 +60,14 @@ class AccountApiTest(unittest.TestCase):
         rows = self.client.get('/api/accounts').get_json()
         return next(a for a in rows if a['id'] == aid)
 
-    def add_expense(self, account_id, amount, tx_date=None):
+    def add_expense(self, account_id, amount, tx_date=None, mood='', impulse=0, category='餐饮'):
         res = self.client.post('/api/transactions', json={
-            'kind': 'expense', 'amount': amount, 'category': '餐饮',
+            'kind': 'expense', 'amount': amount, 'category': category,
             'account_id': account_id, 'tx_date': tx_date or date.today().isoformat(),
+            'mood': mood, 'impulse': impulse,
         })
         self.assertEqual(res.status_code, 200, res.get_json())
+        return res.get_json()['id']
 
     # ---------- 第 5 题：启用/禁用状态 ----------
     def test_create_disabled_account_stays_disabled(self):
@@ -375,12 +381,21 @@ class AccountApiTest(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn(month, res.data.decode('utf-8-sig'))
 
+    def test_export_includes_mood_and_impulse(self):
+        self.add_expense(None, 10, mood='tired', impulse=1)
+        text = self.client.get('/api/export').data.decode('utf-8-sig')
+        self.assertIn('心情', text)
+        self.assertIn('冲动消费', text)
+        self.assertIn('疲惫', text)
+        self.assertIn('是', text)
+
     # ---------- 访问密码 / 锁定 ----------
     def test_anonymous_visitor_is_redirected_to_login(self):
         anon = self.m.app.test_client()
         res = anon.get('/')
         self.assertEqual(res.status_code, 302)
         self.assertIn('/login', res.headers['Location'])
+        self.assertIn('/login', anon.get('/lab').headers['Location'])
         res = anon.get('/api/stats')
         self.assertEqual(res.status_code, 401)
         self.assertTrue(res.get_json()['auth_required'])
@@ -434,6 +449,287 @@ class AccountApiTest(unittest.TestCase):
         with self.client.session_transaction() as sess:
             sess['auth_token'] = old_token
         self.assertEqual(self.client.get('/api/stats').status_code, 401)
+
+    # ---------- 金钱实验室：情绪账本 ----------
+    def test_meta_exposes_moods(self):
+        data = self.client.get('/api/meta').get_json()
+        self.assertEqual(len(data['moods']), 7)
+        self.assertEqual(data['moods'][0]['key'], 'happy')
+
+    def test_transaction_mood_and_impulse_roundtrip(self):
+        aid = self.create_account()
+        tid = self.add_expense(aid, 42, mood='tired', impulse=1)
+        row = next(t for t in self.client.get('/api/transactions').get_json() if t['id'] == tid)
+        self.assertEqual(row['mood'], 'tired')
+        self.assertEqual(row['impulse'], 1)
+
+        res = self.client.put(f'/api/transactions/{tid}', json={
+            'kind': 'expense', 'amount': 42, 'category': '餐饮', 'account_id': aid,
+            'tx_date': date.today().isoformat(), 'note': '', 'mood': 'calm', 'impulse': 0,
+        })
+        self.assertEqual(res.status_code, 200, res.get_json())
+        row = next(t for t in self.client.get('/api/transactions').get_json() if t['id'] == tid)
+        self.assertEqual(row['mood'], 'calm')
+        self.assertEqual(row['impulse'], 0)
+
+    def test_invalid_mood_is_rejected(self):
+        res = self.client.post('/api/transactions', json={
+            'kind': 'expense', 'amount': 10, 'category': '餐饮',
+            'tx_date': date.today().isoformat(), 'mood': 'chaotic',
+        })
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('心情', res.get_json()['error'])
+
+    def test_mood_stats_aggregate(self):
+        self.add_expense(None, 10, mood='happy')
+        self.add_expense(None, 5, mood='happy')
+        self.add_expense(None, 20, mood='tired')
+        self.add_expense(None, 30, mood='tired', impulse=1)
+        data = self.client.get('/api/lab/mood?month=' + date.today().strftime('%Y-%m')).get_json()
+        self.assertEqual(data['mood_count'], 4)
+        self.assertEqual(data['expense_count'], 4)
+        self.assertAlmostEqual(data['mood_ratio'], 100.0)
+        self.assertEqual(data['top_mood']['key'], 'tired')
+        self.assertAlmostEqual(data['top_mood']['amount'], 50)
+        self.assertEqual(data['impulse']['count'], 1)
+        self.assertAlmostEqual(data['impulse']['amount'], 30)
+        self.assertAlmostEqual(data['impulse']['percent'], 46.2)
+        self.assertEqual(data['impulse']['top_category'], '餐饮')
+        self.assertEqual(len(data['calendar']), 1)
+        self.assertIn('疲惫', data['insight']['text'])
+
+    # ---------- 金钱实验室：冷静室 ----------
+    def test_cooling_create_early_buy_rejected_then_skip(self):
+        aid = self.create_account()
+        res = self.client.post('/api/lab/cooling', json={
+            'name': '机械键盘', 'amount': 699, 'category': '购物',
+            'account_id': aid, 'cooling_days': 3, 'note': '先冷静一下',
+        })
+        self.assertEqual(res.status_code, 200, res.get_json())
+        item_id = res.get_json()['id']
+
+        data = self.client.get('/api/lab/cooling').get_json()
+        self.assertEqual(data['summary']['cooling_count'], 1)
+        self.assertAlmostEqual(data['summary']['locked_amount'], 699)
+        self.assertFalse(data['items'][0]['ready'])
+
+        res = self.client.post(f'/api/lab/cooling/{item_id}/decide', json={'decision': 'bought'})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('冷静期', res.get_json()['error'])
+
+        res = self.client.post(f'/api/lab/cooling/{item_id}/decide', json={'decision': 'skipped'})
+        self.assertEqual(res.status_code, 200, res.get_json())
+        summary = res.get_json()['summary']
+        self.assertEqual(summary['cooling_count'], 0)
+        self.assertAlmostEqual(summary['saved_total'], 699)
+        self.assertEqual(summary['streak'], 1)
+
+        res = self.client.delete(f'/api/lab/cooling/{item_id}')
+        self.assertEqual(res.status_code, 400)
+
+    def test_cooling_invalid_payload(self):
+        aid = self.create_account()
+        res = self.client.post('/api/lab/cooling', json={
+            'name': '', 'amount': 1, 'category': '购物', 'account_id': aid})
+        self.assertEqual(res.status_code, 400)
+        res = self.client.post('/api/lab/cooling', json={
+            'name': 'x', 'amount': 1, 'category': '购物', 'account_id': aid, 'cooling_days': 0})
+        self.assertEqual(res.status_code, 400)
+
+    def test_cooling_ready_buy_creates_transaction(self):
+        aid = self.create_account(balance=1000)
+        res = self.client.post('/api/lab/cooling', json={
+            'name': '耳机', 'amount': 300, 'category': '购物',
+            'account_id': aid, 'cooling_days': 1})
+        item_id = res.get_json()['id']
+        conn = self.m.connect()
+        try:
+            conn.execute('UPDATE cooling_items SET unlock_date=? WHERE id=?',
+                         ((date.today() - timedelta(days=1)).isoformat(), item_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        res = self.client.post(f'/api/lab/cooling/{item_id}/decide', json={'decision': 'bought'})
+        self.assertEqual(res.status_code, 200, res.get_json())
+        item = next(i for i in self.client.get('/api/lab/cooling').get_json()['items'] if i['id'] == item_id)
+        self.assertEqual(item['status'], 'bought')
+        self.assertIsNotNone(item['transaction_id'])
+        self.assertAlmostEqual(self.get_account(aid)['balance'], 700)
+        self.assertEqual(self.client.get('/api/transactions').get_json()[0]['note'], '耳机')
+
+        res = self.client.post(f'/api/lab/cooling/{item_id}/decide', json={'decision': 'skipped'})
+        self.assertEqual(res.status_code, 400)
+
+    def test_cooling_account_delete_is_blocked(self):
+        aid = self.create_account()
+        self.client.post('/api/lab/cooling', json={
+            'name': '相机', 'amount': 3000, 'category': '购物', 'account_id': aid, 'cooling_days': 7})
+        res = self.client.delete(f'/api/accounts/{aid}')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('冷静室', res.get_json()['error'])
+
+    # ---------- 金钱实验室：平行人生 ----------
+    def test_parallel_payload_averages_recent_months(self):
+        first = date.today().replace(day=1)
+        prev = (first - timedelta(days=1)).isoformat()
+        self.add_expense(None, 100, date.today().isoformat())
+        self.add_expense(None, 300, prev)
+        data = self.client.get('/api/lab/parallel').get_json()
+        self.assertEqual(data['months_used'], 2)
+        self.assertAlmostEqual(data['total_avg'], 200)
+        self.assertAlmostEqual(sum(c['avg'] for c in data['categories']), 200)
+        self.assertIn('~', data['range_label'])
+
+    def test_parallel_empty_is_safe(self):
+        data = self.client.get('/api/lab/parallel').get_json()
+        self.assertEqual(data['months_used'], 0)
+        self.assertEqual(data['categories'], [])
+        self.assertAlmostEqual(data['total_avg'], 0)
+
+    # ---------- 时间胶囊 ----------
+    def test_capsule_early_open_rejected_then_opens(self):
+        self.create_account(balance=1000)
+        res = self.client.post('/api/lab/capsules', json={
+            'title': '给一年后的自己', 'message': '希望你还在坚持记录。',
+            'target_date': (date.today() + timedelta(days=10)).isoformat(), 'target_amount': 5000,
+        })
+        self.assertEqual(res.status_code, 200, res.get_json())
+        cid = res.get_json()['id']
+        self.assertEqual(self.client.post(f'/api/lab/capsules/{cid}/open').status_code, 400)
+
+        conn = self.m.connect()
+        try:
+            conn.execute('UPDATE time_capsules SET target_date=? WHERE id=?',
+                         ((date.today() - timedelta(days=1)).isoformat(), cid))
+            conn.commit()
+        finally:
+            conn.close()
+        res = self.client.post(f'/api/lab/capsules/{cid}/open')
+        self.assertEqual(res.status_code, 200, res.get_json())
+        data = res.get_json()
+        self.assertEqual(data['item']['opened_at'], date.today().isoformat())
+        self.assertAlmostEqual(data['comparison']['net_assets'], 1000)
+        self.assertAlmostEqual(data['comparison']['target_amount'], 5000)
+        self.assertFalse(data['comparison']['target_reached'])
+        self.assertEqual(self.client.delete(f'/api/lab/capsules/{cid}').status_code, 200)
+
+    def test_capsule_rejects_past_target(self):
+        res = self.client.post('/api/lab/capsules', json={
+            'title': 'x', 'message': 'y', 'target_date': date.today().isoformat()})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('目标日期', res.get_json()['error'])
+
+    # ---------- 无支出挑战 ----------
+    def test_challenge_tracks_category_spending(self):
+        start = (date.today() - timedelta(days=2)).isoformat()
+        end = (date.today() + timedelta(days=4)).isoformat()
+        self.add_expense(None, 50, (date.today() - timedelta(days=1)).isoformat(), category='购物')
+        res = self.client.post('/api/lab/challenges', json={
+            'title': '不买购物', 'category': '购物', 'start_date': start, 'end_date': end})
+        self.assertEqual(res.status_code, 200, res.get_json())
+        data = self.client.get('/api/lab/challenges').get_json()
+        item = data['items'][0]
+        self.assertEqual(item['failed_days'], 1)
+        self.assertEqual(item['success_days'], 2)
+        self.assertEqual(item['current_streak'], 1)
+
+        res = self.client.post('/api/lab/challenges', json={
+            'title': '不吃外卖', 'category': '餐饮', 'start_date': start, 'end_date': end})
+        self.assertEqual(res.status_code, 200, res.get_json())
+        items = self.client.get('/api/lab/challenges').get_json()['items']
+        food = next(i for i in items if i['category'] == '餐饮')
+        self.assertEqual(food['current_streak'], 3)
+        self.assertEqual(food['failed_days'], 0)
+
+    def test_challenge_rejects_bad_dates(self):
+        res = self.client.post('/api/lab/challenges', json={
+            'title': 'x', 'start_date': date.today().isoformat(),
+            'end_date': (date.today() - timedelta(days=1)).isoformat()})
+        self.assertEqual(res.status_code, 400)
+
+    # ---------- 金钱动物 / 盲盒 ----------
+    def test_money_animal_classifies(self):
+        self.add_expense(None, 300, category='购物')
+        self.add_expense(None, 100, category='餐饮')
+        data = self.client.get('/api/lab/animal').get_json()
+        self.assertEqual(data['animal']['key'], 'squirrel')
+        self.assertIn('购物', data['evidence'][0])
+
+    def test_money_animal_empty_defaults_to_cat(self):
+        data = self.client.get('/api/lab/animal').get_json()
+        self.assertEqual(data['animal']['key'], 'cat')
+        self.assertIn('还没有足够', data['evidence'][0])
+
+    def test_blindbox_returns_old_transaction(self):
+        self.assertFalse(self.client.get('/api/lab/blindbox').get_json()['found'])
+        self.add_expense(None, 12, (date.today() - timedelta(days=8)).isoformat())
+        data = self.client.get('/api/lab/blindbox').get_json()
+        self.assertTrue(data['found'])
+        self.assertEqual(data['transaction']['amount'], 12)
+        self.assertIn('days_ago', data)
+
+    # ---------- AI 管家 Prompt ----------
+    def test_roast_prompt_contains_data(self):
+        self.add_expense(None, 66, mood='tired', impulse=1)
+        conn = self.m.connect()
+        try:
+            prompt = self.m.build_roast_prompt(conn, date.today().strftime('%Y-%m'))
+        finally:
+            conn.close()
+        self.assertIn('管家开场', prompt)
+        self.assertIn('本月审判', prompt)
+        self.assertIn('餐饮', prompt)
+        self.assertIn('66.00', prompt)
+        self.assertIn('本吐槽由本地模型生成', prompt)
+
+    def test_roast_invalid_month_rejected(self):
+        res = self.client.post('/api/roast', json={'month': 'bad'})
+        self.assertEqual(res.status_code, 400)
+
+    # ---------- 备份 / 恢复 / PWA / 设置 ----------
+    def test_backup_and_restore(self):
+        self.create_account(card_name='备份卡')
+        res = self.client.get('/api/backup')
+        self.assertEqual(res.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(res.data)) as zf:
+            self.assertIn('ledger.db', zf.namelist())
+
+        self.assertEqual(self.client.post('/api/restore', data={
+            'file': (io.BytesIO(res.data), 'backup.zip'), 'password': 'wrong'},
+            content_type='multipart/form-data').status_code, 401)
+        bad = io.BytesIO(b'not a zip')
+        self.assertEqual(self.client.post('/api/restore', data={
+            'file': (bad, 'bad.zip'), 'password': '123456'},
+            content_type='multipart/form-data').status_code, 400)
+        ok = io.BytesIO(res.data)
+        res = self.client.post('/api/restore', data={
+            'file': (ok, 'backup.zip'), 'password': '123456'},
+            content_type='multipart/form-data')
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertTrue(res.get_json()['ok'])
+
+    def test_pwa_routes(self):
+        self.assertEqual(self.client.get('/manifest.webmanifest').status_code, 200)
+        self.assertEqual(self.client.get('/sw.js').status_code, 200)
+        self.assertIn('/static/css/common.css', self.client.get('/sw.js').get_data(as_text=True))
+
+    def test_favicon_files_and_login_link(self):
+        for path in ('/static/favicon.ico', '/static/icons/favicon-32.png'):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 200, path)
+            res.close()
+        anon = self.m.app.test_client()
+        html = anon.get('/login').get_data(as_text=True)
+        self.assertIn('/static/favicon.ico', html)
+        self.assertIn('/static/icons/favicon-32.png', html)
+
+    def test_settings_page_requires_login(self):
+        anon = self.m.app.test_client()
+        self.assertEqual(anon.get('/settings').status_code, 302)
+        res = self.client.get('/settings')
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('数据备份', res.get_data(as_text=True))
 
 
 if __name__ == '__main__':

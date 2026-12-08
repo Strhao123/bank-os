@@ -1,0 +1,240 @@
+{% extends 'base.html' %}
+{% block title %}金钱实验室{% endblock %}
+{% block page_heading %}金钱实验室{% endblock %}
+{% block page_description %}把花钱这件事拿来做点实验：冷静一下、记录心情、看看平行人生，再留一封给未来的信{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static',filename='css/lab.css') }}">{% endblock %}
+{% block content %}
+
+<div class="seg lab-tabs" id="labTabs" role="tablist" aria-label="实验室功能">
+  <button type="button" data-tab="cooling" class="active" role="tab">🧊 冷静室</button>
+  <button type="button" data-tab="mood" role="tab">🫧 情绪账本</button>
+  <button type="button" data-tab="parallel" role="tab">🌌 平行人生</button>
+  <button type="button" data-tab="capsule" role="tab">⏳ 时间胶囊</button>
+</div>
+
+<!-- 冷静室 -->
+<section class="lab-panel" id="labCooling">
+  <div class="stats-grid lab-stats">
+    <div class="stat-card"><span>冷却中</span><strong id="coolingCount">0 件</strong><small id="coolingLocked">锁定 ¥0.00</small></div>
+    <div class="stat-card"><span>可以决定了</span><strong id="coolingReady">0 件</strong><small>冷静期已结束</small></div>
+    <div class="stat-card"><span>本月省下</span><strong id="coolingSavedMonth" class="green">¥0.00</strong><small id="coolingStreak">连续忍住 0 次</small></div>
+    <div class="stat-card"><span>累计省下</span><strong id="coolingSavedTotal" class="green">¥0.00</strong><small id="coolingMilestone">还没有省下记录</small></div>
+  </div>
+
+  <div class="panel lab-milestone-panel">
+    <div class="lab-milestone-head"><span>省下钱罐</span><span class="subtle" id="coolingMilestoneText">放一件想买的东西进来试试</span></div>
+    <div class="category-bar lab-milestone-bar"><span id="coolingMilestoneBar" style="width:0%"></span></div>
+  </div>
+
+  <div class="two-col lab-cooling-grid">
+    <div class="panel">
+      <div class="panel-head">
+        <div><h3>正在冷却</h3><p class="subtle">先放一放，几天后再决定</p></div>
+        <button class="btn btn-primary" type="button" onclick="openCoolingForm()">＋ 放一件进来</button>
+      </div>
+      <div id="coolingActive" class="cooling-list"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>决定记录</h3><span class="subtle" id="coolingHistoryHint">忍住的和买下的都会留在这里</span></div>
+      <div id="coolingHistory" class="cooling-history"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="challengePanel">
+    <div class="panel-head">
+      <div><h3>无支出挑战</h3><p class="subtle">自动从账单里判断每天有没有花这项钱，不用手动打卡</p></div>
+      <button class="btn btn-secondary" type="button" onclick="openChallengeForm()">＋ 新建挑战</button>
+    </div>
+    <div id="challengeList" class="challenge-list"></div>
+  </div>
+</section>
+
+<!-- 情绪账本 -->
+<section class="lab-panel hidden" id="labMood">
+  <div class="toolbar">
+    <label>统计月份 <input type="month" id="moodMonth"></label>
+  </div>
+
+  <div class="panel animal-panel" id="animalPanel">
+    <div class="animal-emoji" id="animalEmoji">🐱</div>
+    <div class="animal-body">
+      <div class="animal-name" id="animalName">你的金钱动物</div>
+      <div class="animal-tagline" id="animalTagline">先记几笔账，看看你像哪种动物</div>
+      <div class="animal-traits" id="animalTraits"></div>
+      <div class="animal-evidence subtle" id="animalEvidence"></div>
+    </div>
+  </div>
+
+  <div class="stats-grid lab-stats">
+    <div class="stat-card"><span>心情记录率</span><strong id="moodRatio">0%</strong><small id="moodCountHint">0 / 0 笔支出</small></div>
+    <div class="stat-card"><span>冲动消费</span><strong id="moodImpulseAmount" class="red">¥0.00</strong><small id="moodImpulseHint">占支出 0%</small></div>
+    <div class="stat-card"><span>最费钱的心情</span><strong id="moodTop">—</strong><small id="moodTopHint">还没有足够数据</small></div>
+    <div class="stat-card"><span>情绪消费最高的一天</span><strong id="moodTopDay">—</strong><small id="moodTopDayHint">—</small></div>
+  </div>
+
+  <div class="panel lab-insight hidden" id="moodInsight"></div>
+
+  <div class="two-col">
+    <div class="panel">
+      <div class="panel-head"><h3>心情消费排行</h3><span class="subtle">按金额降序</span></div>
+      <div id="moodList" class="category-list"></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h3>冲动消费</h3><span class="subtle">记账时勾选“冲动消费”的支出</span></div>
+      <div id="impulsePanel" class="impulse-panel"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>情绪日历</h3><span class="subtle">格子里是当天的主导心情，颜色越深支出越高</span></div>
+    <div class="mood-calendar-wrap"><div id="moodCalendar" class="mood-calendar"></div></div>
+  </div>
+</section>
+
+<!-- 平行人生 -->
+<section class="lab-panel hidden" id="labParallel">
+  <div class="panel lab-parallel-controls">
+    <div class="parallel-grid">
+      <label>实验对象
+        <select id="parallelCategory"><option value="all">全部支出</option></select>
+      </label>
+      <label class="parallel-slider">少花比例
+        <input type="range" id="parallelReduce" min="5" max="50" step="5" value="20">
+        <output id="parallelReduceValue">20%</output>
+      </label>
+      <label class="parallel-slider">年化收益率
+        <input type="range" id="parallelReturn" min="0" max="10" step="0.5" value="5">
+        <output id="parallelReturnValue">5%</output>
+      </label>
+      <label class="parallel-slider">模拟年数
+        <input type="range" id="parallelYears" min="1" max="30" step="1" value="10">
+        <output id="parallelYearsValue">10 年</output>
+      </label>
+    </div>
+    <div class="parallel-actions">
+      <span class="subtle" id="parallelRange"></span>
+      <button class="btn btn-secondary" type="button" id="parallelRandom">🎲 随机实验</button>
+    </div>
+  </div>
+
+  <div class="stats-grid lab-stats">
+    <div class="stat-card"><span>每月省下</span><strong id="parallelMonthly">¥0.00</strong><small id="parallelMonthlyHint">—</small></div>
+    <div class="stat-card"><span>N 年后</span><strong id="parallelFuture" class="green">¥0.00</strong><small id="parallelFutureHint">—</small></div>
+    <div class="stat-card"><span>其中本金</span><strong id="parallelPrincipal">¥0.00</strong><small>每月省下的钱</small></div>
+    <div class="stat-card"><span>其中收益</span><strong id="parallelGain" class="green">¥0.00</strong><small>复利模拟结果</small></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h3>平行人生累计</h3><span class="subtle">按年 · 柱子是本金，浅色部分是收益</span></div>
+    <canvas id="parallelChart" height="300"></canvas>
+    <p class="lab-story" id="parallelStory"></p>
+    <p class="lab-disclaimer">只是基于你账本平均值的趣味模拟，不构成投资建议；现实里的收益会有波动。</p>
+  </div>
+</section>
+
+<!-- 时间胶囊 -->
+<section class="lab-panel hidden" id="labCapsule">
+  <div class="toolbar">
+    <div>
+      <h3 class="capsule-heading">给未来的自己写一封信</h3>
+      <p class="subtle">写下此刻的想法和一个小目标，到期后回来看看实现了没有。</p>
+    </div>
+    <button class="btn btn-primary" type="button" onclick="openCapsuleForm()">＋ 写一封</button>
+  </div>
+  <div id="capsuleList" class="capsule-list"></div>
+</section>
+
+<!-- 添加冷静室项目 -->
+<div class="modal-backdrop" id="coolingModal">
+  <div class="modal modal-small">
+    <div class="modal-head">
+      <h3>放一件想买的东西</h3>
+      <button class="close-btn" type="button" onclick="closeModal('coolingModal')">×</button>
+    </div>
+    <form id="coolingForm">
+      <div class="form-grid">
+        <label class="full">想买什么<input id="coolingName" maxlength="80" required placeholder="例如：机械键盘"></label>
+        <label>金额<input type="number" step="0.01" min="0.01" id="coolingAmount" required></label>
+        <label>分类<select id="coolingCategory"></select></label>
+        <label>账户<select id="coolingAccount"><option value="">不关联账户</option></select></label>
+        <label>冷静天数
+          <select id="coolingDays">
+            <option value="1">1 天</option>
+            <option value="3" selected>3 天</option>
+            <option value="7">7 天</option>
+            <option value="14">14 天</option>
+            <option value="30">30 天</option>
+          </select>
+        </label>
+        <label class="full">备注<input id="coolingNote" maxlength="500" placeholder="可选，比如为什么想买"></label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('coolingModal')">取消</button>
+        <button class="btn btn-primary">开始冷却</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 新建无支出挑战 -->
+<div class="modal-backdrop" id="challengeModal">
+  <div class="modal modal-small">
+    <div class="modal-head">
+      <h3>新建无支出挑战</h3>
+      <button class="close-btn" type="button" onclick="closeModal('challengeModal')">×</button>
+    </div>
+    <form id="challengeForm">
+      <input type="hidden" id="challengeId">
+      <div class="form-grid">
+        <label class="full">挑战名称<input id="challengeTitle" maxlength="80" required placeholder="例如：7 天不点外卖"></label>
+        <label>约束分类<select id="challengeCategory"><option value="">任意支出</option></select></label>
+        <label>开始日期<input type="date" id="challengeStart" required></label>
+        <label>结束日期<input type="date" id="challengeEnd" required></label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('challengeModal')">取消</button>
+        <button class="btn btn-primary">开始挑战</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 写时间胶囊 -->
+<div class="modal-backdrop" id="capsuleModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>写一封给未来的自己</h3>
+      <button class="close-btn" type="button" onclick="closeModal('capsuleModal')">×</button>
+    </div>
+    <form id="capsuleForm">
+      <div class="form-grid">
+        <label class="full">标题<input id="capsuleTitle" maxlength="80" required placeholder="例如：给一年后的自己"></label>
+        <label class="full">想说的话<textarea id="capsuleMessage" maxlength="2000" required placeholder="此刻为什么想存钱？希望未来的自己过得怎么样？"></textarea></label>
+        <label>打开日期<input type="date" id="capsuleTarget" required></label>
+        <label>目标金额（可选）<input type="number" step="0.01" min="0" id="capsuleAmount" placeholder="例如：10000"></label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('capsuleModal')">取消</button>
+        <button class="btn btn-primary">封存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 查看时间胶囊 -->
+<div class="modal-backdrop" id="capsuleViewModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="capsuleViewTitle">时间胶囊</h3>
+      <button class="close-btn" type="button" onclick="closeModal('capsuleViewModal')">×</button>
+    </div>
+    <div id="capsuleViewBody" class="capsule-view-body"></div>
+  </div>
+</div>
+
+<canvas id="confettiCanvas" class="confetti-canvas" aria-hidden="true"></canvas>
+{% endblock %}
+{% block extra_js %}
+<script src="{{ url_for('static',filename='js/lab.js') }}"></script>
+<script>initLab();</script>
+{% endblock %}

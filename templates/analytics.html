@@ -59,5 +59,24 @@
   <div class="report-error hidden" id="reportError"></div>
   <div class="report-note" id="reportNote">报告仅在本机生成，账本数据不会上传到外部服务。</div>
 </div>
+
+<div class="panel" id="roastPanel">
+  <div class="panel-head">
+    <div>
+      <h3>AI 毒舌管家</h3>
+      <p class="subtle" id="roastModel">让本地模型用毒舌但善良的方式点评这个月</p>
+    </div>
+    <div class="report-actions">
+      <button class="btn btn-secondary hidden" id="roastCopy">复制</button>
+      <button class="btn btn-primary" id="roastGenerate">让管家吐槽一下</button>
+    </div>
+  </div>
+  <div class="report-status hidden" id="roastStatus"></div>
+  <div class="report-body" id="roastBody">
+    <p class="report-placeholder">点一下“让管家吐槽一下”，它会结合本月收支、分类、冲动消费、心情和冷静室数据，写一段 250–400 字的月度吐槽。纯属娱乐，不构成财务建议。</p>
+  </div>
+  <div class="report-error hidden" id="roastError"></div>
+  <div class="report-note" id="roastNote">由本地 Ollama 生成，账本数据不会上传。</div>
+</div>
 {% endblock %}
 {% block extra_js %}<script src="{{ url_for('static',filename='js/modules.js') }}"></script><script>initAnalytics();</script>{% endblock %}

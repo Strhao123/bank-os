@@ -1,5 +1,5 @@
 let txList = [];
-let txMeta = { expense_categories: [], income_categories: [], accounts: [] };
+let txMeta = { expense_categories: [], income_categories: [], accounts: [], moods: [] };
 let txPeriod = 'month';
 
 const byId = id => document.getElementById(id);
@@ -41,10 +41,36 @@ async function initTransactions() {
   byId('txSearch').addEventListener('input', loadTransactions);
   byId('txType').addEventListener('change', fillTxCategories);
   byId('txForm').addEventListener('submit', saveTx);
+  byId('txMoodChips').addEventListener('click', e => {
+    const chip = e.target.closest('.mood-chip');
+    if (!chip) return;
+    setTxMood(byId('txMood').value === chip.dataset.mood ? '' : chip.dataset.mood);
+  });
 
   fillTxAccounts();
   fillTxCategories();
+  fillTxMoods();
   await loadTransactions();
+}
+
+function fillTxMoods() {
+  byId('txMoodChips').innerHTML = (txMeta.moods || []).map(m =>
+    `<button type="button" class="mood-chip" data-mood="${m.key}" title="${escapeHtml(m.label)}">
+      <span class="emoji">${m.emoji}</span>${escapeHtml(m.label)}
+    </button>`).join('');
+  syncMoodChips();
+}
+
+function setTxMood(key) {
+  byId('txMood').value = key || '';
+  syncMoodChips();
+}
+
+function syncMoodChips() {
+  const active = byId('txMood').value;
+  document.querySelectorAll('#txMoodChips .mood-chip').forEach(chip => {
+    chip.classList.toggle('active', chip.dataset.mood === active);
+  });
 }
 
 function setTxPeriod(period, reload = true) {
@@ -93,15 +119,20 @@ function renderTransactions() {
   byId('txEmpty').classList.toggle('hidden', txList.length > 0);
   byId('txEmpty').textContent = txPeriod === 'day' ? '当日没有账单记录' : '本月没有账单记录';
 
-  body.innerHTML = txList.map(t => `<tr>
+  body.innerHTML = txList.map(t => {
+    const mood = (txMeta.moods || []).find(m => m.key === t.mood);
+    const moodHtml = mood ? `<span class="tx-mood" title="${escapeHtml(mood.label)}">${mood.emoji}</span>` : '';
+    const impulseHtml = t.impulse ? '<span class="tx-impulse" title="冲动消费">冲动</span>' : '';
+    return `<tr>
     <td>${escapeHtml(t.tx_date)}</td>
     <td>${t.kind === 'income' ? '收入' : '支出'}</td>
-    <td>${escapeHtml(t.category)}</td>
+    <td>${moodHtml}${escapeHtml(t.category)}${impulseHtml}</td>
     <td class="${t.kind === 'income' ? 'green' : 'red'}">${t.kind === 'income' ? '+' : '-'}${money(t.amount)}</td>
     <td>${escapeHtml(t.bank ? t.bank + ' · ' + t.card_name : (t.account || '—'))}</td>
     <td>${escapeHtml(t.note || '')}</td>
     <td><button class="btn btn-secondary" onclick="editTx(${t.id})">编辑</button> <button class="btn btn-danger" onclick="deleteTx(${t.id})">删除</button></td>
-  </tr>`).join('');
+  </tr>`;
+  }).join('');
 
   const income = txList.reduce((sum, t) => sum + (t.kind === 'income' ? Number(t.amount) : 0), 0);
   const expense = txList.reduce((sum, t) => sum + (t.kind === 'expense' ? Number(t.amount) : 0), 0);
@@ -117,6 +148,8 @@ function openTxForm(t = null) {
   byId('txAmount').value = t?.amount || '';
   byId('txDate').value = t?.tx_date || (txPeriod === 'day' ? txPeriodValue('day') : dateToday());
   byId('txNote').value = t?.note || '';
+  setTxMood(t?.mood || '');
+  byId('txImpulse').checked = !!t?.impulse;
   fillTxCategories();
   byId('txCategory').value = t?.category || byId('txCategory').options[0]?.value;
   byId('txAccount').value = t?.account_id || '';
@@ -137,6 +170,8 @@ async function saveTx(e) {
     account_id: byId('txAccount').value || null,
     tx_date: byId('txDate').value,
     note: byId('txNote').value,
+    mood: byId('txMood').value || '',
+    impulse: byId('txImpulse').checked ? 1 : 0,
   };
   try {
     await api(id ? `/api/transactions/${id}` : '/api/transactions', {

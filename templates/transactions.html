@@ -55,6 +55,12 @@
         <label>账户<select id="txAccount"><option value="">不关联账户</option></select></label>
         <label>日期<input type="date" id="txDate" required></label>
         <label class="full">备注<input id="txNote" placeholder="可选"></label>
+        <div class="full mood-field">
+          <span class="field-label">此刻心情 <small class="subtle">可选</small></span>
+          <input type="hidden" id="txMood">
+          <div class="mood-chips" id="txMoodChips"></div>
+        </div>
+        <label class="checkbox-line full"><input type="checkbox" id="txImpulse">这是一笔冲动消费</label>
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal('txModal')">取消</button>

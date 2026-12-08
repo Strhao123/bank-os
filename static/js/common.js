@@ -11,6 +11,11 @@ async function lockSite(){
   }
   location.href='/login';
 }
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
 function closeModal(id){document.getElementById(id)?.classList.remove('open')}
 function openModal(id){document.getElementById(id)?.classList.add('open')}
 function dateToday(){return new Date().toISOString().slice(0,10)}

@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% block title %}设置{% endblock %}
+{% block page_heading %}设置{% endblock %}
+{% block page_description %}数据备份与恢复、应用安装和关于信息{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static',filename='css/settings.css') }}">{% endblock %}
+{% block content %}
+
+<div class="settings-grid">
+  <section class="panel">
+    <div class="panel-head"><div><h3>数据备份</h3><p class="subtle">把数据库和账户封面打包成 zip 下载</p></div></div>
+    <p class="settings-text">建议定期备份。备份文件包含 <code>ledger.db</code> 和封面图，不包含访问密码/密钥。</p>
+    <div class="settings-actions">
+      <a class="btn btn-primary" href="/api/backup">下载备份 zip</a>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h3>数据恢复</h3><p class="subtle">用之前下载的备份替换当前数据</p></div></div>
+    <p class="settings-text">恢复前会自动把当前数据库备份为 <code>data/ledger.db.bak-restore-时间戳</code>。请确认你选的是本项目的备份文件。</p>
+    <form id="restoreForm" class="restore-form">
+      <label>备份文件<input type="file" id="restoreFile" accept=".zip,application/zip" required></label>
+      <label>访问密码<input type="password" id="restorePassword" required placeholder="再次确认密码"></label>
+      <button class="btn btn-danger" type="submit">恢复数据</button>
+    </form>
+    <div id="restoreStatus" class="settings-status hidden"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h3>安装到桌面</h3><p class="subtle">把账本作为 PWA 应用打开</p></div></div>
+    <p class="settings-text">安装后可以像独立应用一样启动。离线时只能打开静态外壳，账本数据仍需联网访问本机服务。</p>
+    <div class="settings-actions">
+      <button class="btn btn-secondary" type="button" id="installPwa" disabled>当前浏览器暂不支持安装</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><h3>关于</h3><p class="subtle">个人账本 · 本地优先</p></div></div>
+    <div class="settings-about">
+      <div><span>版本</span><b>v2.0 · 金钱实验室</b></div>
+      <div><span>数据位置</span><b><code>data/ledger.db</code></b></div>
+      <div><span>接口文档</span><a class="text-link" href="/api-docs" target="_blank">查看 API 文档 →</a></div>
+    </div>
+  </section>
+</div>
+
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static',filename='js/settings.js') }}"></script><script>initSettings();</script>{% endblock %}

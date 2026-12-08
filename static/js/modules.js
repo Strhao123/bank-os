@@ -87,6 +87,33 @@ async function loadDashboard() {
       <small class="subtle">${credit ? '信用卡欠款' : '账户余额'}</small>
     </div>`;
   }).join('') || '<div class="subtle">尚未添加账户</div>';
+  await loadBlindbox();
+}
+
+async function loadBlindbox() {
+  const body = document.getElementById('blindboxBody');
+  if (!body) return;
+  try {
+    const data = await api('/api/lab/blindbox');
+    if (!data.found) {
+      body.innerHTML = '<div class="subtle">账本还太新，等有几天旧账单后就能翻到“历史上的今天”。</div>';
+      return;
+    }
+    const t = data.transaction;
+    const when = data.reason === 'same_day' && data.years_ago > 0
+      ? `${data.years_ago} 年前的今天`
+      : `${data.days_ago} 天前`;
+    body.innerHTML = `<div class="blindbox-line">
+      <div class="blindbox-date">${escapeHtml(when)}</div>
+      <div class="blindbox-main">
+        <strong>${t.kind === 'income' ? '收入' : '支出'} · ${escapeHtml(t.category)}</strong>
+        <span class="${t.kind === 'income' ? 'green' : 'red'}">${t.kind === 'income' ? '+' : '-'}${money(t.amount)}</span>
+      </div>
+      <div class="blindbox-note">${escapeHtml(t.note || '没有备注')} · ${escapeHtml(t.bank ? t.bank + ' · ' + t.card_name : (t.account || '未指定账户'))} · ${escapeHtml(t.tx_date)}</div>
+    </div>`;
+  } catch (e) {
+    body.innerHTML = `<div class="subtle">${escapeHtml(e.message)}</div>`;
+  }
 }
 
 /* ---------------- 转账 ---------------- */
@@ -219,15 +246,19 @@ async function initAnalytics() {
   });
   document.getElementById('analyticsMonth').addEventListener('change', () => {
     resetReport();
+    resetRoast();
     loadAnalytics();
   });
   document.getElementById('analyticsDay').addEventListener('change', () => {
     resetReport();
+    resetRoast();
     loadAnalytics();
   });
   document.getElementById('reportGenerate').addEventListener('click', generateReport);
   document.getElementById('reportCopy').addEventListener('click', copyReport);
   document.getElementById('reportExport').addEventListener('click', exportReport);
+  document.getElementById('roastGenerate').addEventListener('click', generateRoast);
+  document.getElementById('roastCopy').addEventListener('click', copyRoast);
   await loadAnalytics();
   checkOllama();
 }
@@ -509,4 +540,155 @@ function exportReport() {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+/* ---------------- AI 毒舌管家 ---------------- */
+let roastText = '';
+let roastRunning = false;
+let roastAbort = null;
+
+function roastMonth() {
+  const value = analyticsPeriodValue();
+  return analyticsPeriod === 'day' ? value.slice(0, 7) : value;
+}
+
+function roastPlaceholder() {
+  return '点一下“让管家吐槽一下”，它会结合本月收支、分类、冲动消费、心情和冷静室数据，写一段 250–400 字的月度吐槽。纯属娱乐，不构成财务建议。';
+}
+
+function resetRoast() {
+  if (roastAbort) {
+    roastAbort.abort();
+    roastAbort = null;
+  }
+  roastRunning = false;
+  roastText = '';
+  document.getElementById('roastBody').innerHTML = `<p class="report-placeholder">${roastPlaceholder()}</p>`;
+  document.getElementById('roastCopy').classList.add('hidden');
+  document.getElementById('roastError').classList.add('hidden');
+  document.getElementById('roastError').textContent = '';
+  const status = document.getElementById('roastStatus');
+  status.classList.add('hidden');
+  status.innerHTML = '';
+  const btn = document.getElementById('roastGenerate');
+  btn.disabled = false;
+  btn.textContent = '让管家吐槽一下';
+}
+
+async function generateRoast() {
+  if (roastRunning) return;
+  const month = roastMonth();
+  resetRoast();
+  roastRunning = true;
+  const btn = document.getElementById('roastGenerate');
+  btn.disabled = true;
+  btn.textContent = '管家思考中…';
+  document.getElementById('roastBody').innerHTML = '';
+  const status = document.getElementById('roastStatus');
+  status.classList.remove('hidden');
+  status.innerHTML = '<span class="spinner"></span><span>管家正在翻你的账本…</span>';
+  roastAbort = new AbortController();
+  try {
+    const res = await fetch('/api/roast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ month }),
+      signal: roastAbort.signal,
+    });
+    if (res.status === 401) {
+      location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+      return;
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `生成失败（${res.status}）`);
+    }
+    if (!res.body) throw new Error('当前浏览器不支持流式响应');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf('\n\n')) >= 0) {
+        handleRoastChunk(buffer.slice(0, index));
+        buffer = buffer.slice(index + 2);
+      }
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') showRoastError(err.message);
+  } finally {
+    roastRunning = false;
+    roastAbort = null;
+    btn.disabled = false;
+    btn.textContent = roastText ? '再吐槽一次' : '让管家吐槽一下';
+  }
+}
+
+function handleRoastChunk(chunk) {
+  let event = 'message';
+  let data = '';
+  chunk.split('\n').forEach(line => {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) data += line.slice(5).trim();
+  });
+  if (!data) return;
+  let payload;
+  try { payload = JSON.parse(data); } catch (e) { return; }
+  if (event === 'start') {
+    document.getElementById('roastModel').textContent = `本地模型 ${payload.model || 'Ollama'} · 正在吐槽`;
+  } else if (event === 'delta') {
+    roastText += payload.text || '';
+    document.getElementById('roastBody').innerHTML = renderReportHtml(roastText);
+    document.getElementById('roastBody').scrollTop = document.getElementById('roastBody').scrollHeight;
+    document.getElementById('roastCopy').classList.toggle('hidden', !roastText.trim());
+  } else if (event === 'error') {
+    showRoastError(payload.error || '生成失败');
+  } else if (event === 'done') {
+    finishRoast();
+  }
+}
+
+function finishRoast() {
+  if (!roastText.trim()) {
+    showRoastError('模型没有返回内容。请确认 Ollama 已启动并已下载模型。');
+    return;
+  }
+  document.getElementById('roastStatus').classList.add('hidden');
+  document.getElementById('roastModel').textContent = '管家点评 · 仅供娱乐';
+  document.getElementById('roastNote').textContent = '由本地 Ollama 生成，账本数据未上传；内容仅供娱乐。';
+  document.getElementById('roastCopy').classList.remove('hidden');
+}
+
+function showRoastError(message) {
+  roastRunning = false;
+  const status = document.getElementById('roastStatus');
+  status.classList.add('hidden');
+  status.innerHTML = '';
+  const box = document.getElementById('roastError');
+  box.textContent = message;
+  box.classList.remove('hidden');
+  const btn = document.getElementById('roastGenerate');
+  btn.disabled = false;
+  btn.textContent = roastText ? '再吐槽一次' : '让管家吐槽一下';
+}
+
+async function copyRoast() {
+  if (!roastText.trim()) return;
+  const note = document.getElementById('roastNote');
+  const original = note.textContent;
+  try {
+    await navigator.clipboard.writeText(roastText);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = roastText;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  note.textContent = '吐槽已复制到剪贴板';
+  setTimeout(() => { note.textContent = original; }, 2000);
 }

@@ -52,6 +52,14 @@
 .panel-head p.subtle{margin:3px 0 0}
 .category-bar span.over{background:var(--expense)}
 
+/* ---------- 历史上的今天 ---------- */
+.blindbox-line{display:flex;flex-direction:column;gap:7px}
+.blindbox-date{color:var(--text-3);font-size:11.5px}
+.blindbox-main{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+.blindbox-main strong{font-size:13.5px}
+.blindbox-main span{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.blindbox-note{color:var(--text-2);font-size:12px;line-height:1.7}
+
 @media(max-width:760px){
   .report-body{padding:13px 14px;max-height:none}
 }

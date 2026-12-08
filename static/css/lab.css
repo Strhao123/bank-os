@@ -1,0 +1,191 @@
+/* ============================================================
+   金钱实验室：冷静室 · 情绪账本 · 平行人生
+   ============================================================ */
+
+.lab-tabs{margin-bottom:16px;height:36px}
+.lab-tabs button{padding:0 15px;font-size:13px}
+.lab-panel{animation:lab-in .18s ease-out}
+@keyframes lab-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+.lab-stats{margin-bottom:16px}
+.lab-empty{
+  padding:30px 16px;text-align:center;color:var(--text-3);
+  font-size:12.5px;line-height:1.9;border:1px dashed var(--line-2);
+  border-radius:var(--radius-sm);background:var(--surface-2);
+}
+
+/* ---------- 冷静室 ---------- */
+.lab-milestone-panel{padding:13px 18px}
+.lab-milestone-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:12.5px;font-weight:500}
+.lab-milestone-bar{margin-top:9px;height:5px}
+.lab-milestone-bar span{background:var(--income)}
+
+.cooling-list{display:flex;flex-direction:column;gap:10px}
+.cooling-card{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;
+  padding:13px 14px;border:1px solid var(--line);border-radius:var(--radius);
+  background:var(--surface);transition:border-color .15s,background .15s;
+}
+.cooling-card.is-ready{border-color:#b9cddd;background:#fbfdff}
+.cooling-ring{
+  width:58px;height:58px;border-radius:50%;flex:0 0 auto;position:relative;
+  display:grid;place-items:center;
+  background:conic-gradient(var(--accent) var(--p,0%), #edf0f3 0);
+}
+.cooling-card.is-ready .cooling-ring{background:conic-gradient(var(--income) 100%, #edf0f3 0)}
+.cooling-ring::before{content:'';position:absolute;inset:5px;border-radius:50%;background:var(--surface)}
+.cooling-ring > div{position:relative;text-align:center;line-height:1.05}
+.cooling-ring b{display:block;font-size:16px;font-variant-numeric:tabular-nums}
+.cooling-ring small{display:block;margin-top:2px;font-size:9px;color:var(--text-3)}
+.cooling-body{min-width:0}
+.cooling-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.cooling-title strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cooling-money{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cooling-meta{margin-top:3px;color:var(--text-3);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cooling-note{margin-top:5px;color:var(--text-2);font-size:11.5px;line-height:1.6}
+.cooling-date{margin-top:5px;color:var(--text-3);font-size:11px}
+.cooling-card.is-ready .cooling-date{color:var(--accent)}
+.cooling-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.lab-del{color:var(--text-3);font-size:11.5px;height:28px;padding:0 6px}
+.lab-del:hover{color:var(--expense)}
+
+.cooling-history{display:flex;flex-direction:column}
+.cooling-history-row{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:9px;
+  padding:9px 2px;border-bottom:1px solid var(--line);font-size:12px;
+}
+.cooling-history-row:last-child{border-bottom:0}
+.cooling-history-badge{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:20px;padding:0 6px;border-radius:3px;font-size:10.5px;white-space:nowrap;
+}
+.cooling-history-badge.is-skipped{background:#edf6f1;color:var(--income)}
+.cooling-history-badge.is-bought{background:#f7efef;color:var(--expense)}
+.cooling-history-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2)}
+.cooling-history-amount{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.cooling-history-date{color:var(--text-3);font-size:11px;white-space:nowrap}
+
+/* ---------- 情绪账本 ---------- */
+.lab-insight{
+  display:flex;align-items:flex-start;gap:9px;padding:12px 15px;
+  border-color:#e8dfc7;background:#fcf9f0;color:#6b5518;font-size:12.5px;line-height:1.7;
+}
+.lab-insight-icon{font-size:15px;line-height:1.4}
+.impulse-big{font-size:28px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-bottom:12px}
+.impulse-line{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--line);font-size:12.5px;color:var(--text-2)}
+.impulse-line b{color:var(--text);font-weight:600;white-space:nowrap}
+.lab-tip{margin:12px 0 0;color:var(--text-3);font-size:11.5px;line-height:1.7}
+
+.mood-calendar-wrap{overflow-x:auto;padding-bottom:2px}
+.mood-calendar{display:grid;grid-template-columns:repeat(7,minmax(42px,1fr));gap:4px;min-width:420px}
+.mood-weekday{text-align:center;color:var(--text-3);font-size:10.5px;padding:2px 0 5px}
+.mood-day{
+  position:relative;min-height:54px;border:1px solid var(--line);border-radius:4px;
+  background:var(--surface);padding:4px 5px;overflow:hidden;
+}
+.mood-day.level-1{background:#f4f7fa}
+.mood-day.level-2{background:#e9eff5}
+.mood-day.level-3{background:#dbe7f1}
+.mood-day.level-4{background:#cadceb}
+.mood-day.is-empty{background:var(--surface-2);border-color:#eef0f2}
+.mood-day.is-blank{border:0;background:none;min-height:0}
+.mood-day-num{display:block;color:var(--text-3);font-size:9.5px;font-variant-numeric:tabular-nums}
+.mood-day-emoji{display:block;text-align:center;font-size:18px;line-height:1.5;margin-top:1px}
+
+/* ---------- 平行人生 ---------- */
+.lab-parallel-controls{padding:16px 18px}
+.parallel-grid{display:grid;grid-template-columns:1.1fr 1fr 1fr 1fr;gap:16px 20px;align-items:end}
+.parallel-grid > label{display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--text-2)}
+.parallel-grid select{width:100%}
+.parallel-slider{position:relative}
+.parallel-slider input[type=range]{width:100%;min-height:20px;padding:0;accent-color:var(--accent);background:none;border:0}
+.parallel-slider output{font-size:12px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.parallel-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;flex-wrap:wrap}
+#parallelChart{width:100%;display:block}
+.lab-story{
+  margin:16px 0 0;padding:12px 14px;background:var(--surface-2);border:1px solid var(--line);
+  border-radius:var(--radius-sm);font-size:12.5px;line-height:1.85;color:var(--text-2);
+}
+.lab-story b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.lab-disclaimer{margin:10px 0 0;color:var(--text-3);font-size:11px;line-height:1.7}
+
+.confetti-canvas{
+  position:fixed;inset:0;width:100%;height:100%;
+  pointer-events:none;z-index:90;
+}
+
+/* ---------- 金钱动物 ---------- */
+.animal-panel{display:flex;align-items:center;gap:18px;padding:18px 20px;background:var(--accent-soft);border-color:#d8e4ef}
+.animal-emoji{font-size:44px;line-height:1;flex:0 0 auto}
+.animal-body{min-width:0}
+.animal-name{font-size:15px;font-weight:600}
+.animal-tagline{margin-top:3px;color:var(--text-2);font-size:12.5px}
+.animal-traits{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.animal-traits span{padding:2px 7px;border-radius:999px;background:var(--surface);border:1px solid #d8e4ef;color:var(--text-2);font-size:11px}
+.animal-evidence{margin-top:7px;font-size:11px}
+
+/* ---------- 无支出挑战 ---------- */
+.challenge-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.challenge-list .lab-empty,.capsule-list .lab-empty{grid-column:1/-1}
+.challenge-card{border:1px solid var(--line);border-radius:var(--radius);padding:13px 14px;background:var(--surface)}
+.challenge-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.challenge-top strong{font-size:13px}
+.challenge-meta{margin-top:3px;color:var(--text-3);font-size:11px}
+.challenge-badge{height:20px;padding:0 7px;border-radius:3px;background:var(--surface-2);color:var(--text-3);font-size:10.5px;line-height:20px;white-space:nowrap}
+.challenge-badge.is-active{background:#edf6f1;color:var(--income)}
+.challenge-badge.is-done{background:#eef3f8;color:var(--accent)}
+.challenge-stats{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;color:var(--text-2);font-size:11.5px}
+.challenge-stats b{color:var(--text);font-variant-numeric:tabular-nums}
+.challenge-bar{margin-top:9px}
+.challenge-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px;flex-wrap:wrap}
+.challenge-actions{display:flex;gap:2px}
+.lab-small-btn{height:26px;padding:0 7px;font-size:11.5px}
+
+/* ---------- 时间胶囊 ---------- */
+.capsule-heading{font-size:13.5px}
+.capsule-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px}
+.capsule-card{
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:13px;align-items:center;
+  padding:15px 16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);
+}
+.capsule-card.is-ready{border-color:#b9cddd;background:#fbfdff}
+.capsule-card.is-opened{background:var(--surface-2)}
+.capsule-icon{font-size:26px;width:44px;height:44px;display:grid;place-items:center;border-radius:50%;background:var(--surface-2);flex:0 0 auto}
+.capsule-card.is-ready .capsule-icon{background:#eef3f8}
+.capsule-card.is-opened .capsule-icon{background:#edf6f1}
+.capsule-body{min-width:0}
+.capsule-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.capsule-top strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.capsule-meta{color:var(--text-3);font-size:10.5px;white-space:nowrap}
+.capsule-preview{margin-top:5px;color:var(--text-2);font-size:11.5px;line-height:1.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.capsule-dates{margin-top:5px;color:var(--text-3);font-size:11px}
+.capsule-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.capsule-view-body{font-size:13px;line-height:1.9;color:var(--text-2)}
+.capsule-letter{padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius-sm);background:#fcfcfd;white-space:normal;line-height:1.95}
+.capsule-compare{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.capsule-compare-title{font-weight:600;font-size:12.5px;color:var(--text);margin-bottom:6px}
+.capsule-compare-row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
+.capsule-compare-row:last-child{border-bottom:0}
+.capsule-compare-row b{color:var(--text);font-variant-numeric:tabular-nums}
+
+/* ---------- 响应式 ---------- */
+@media(max-width:1180px){
+  .parallel-grid{grid-template-columns:1fr 1fr}
+  .challenge-list,.capsule-list{grid-template-columns:1fr}
+}
+@media(max-width:760px){
+  .lab-tabs{width:100%}
+  .lab-tabs button{flex:1;padding:0 4px;font-size:11px}
+  .cooling-card{grid-template-columns:auto minmax(0,1fr);align-items:start}
+  .cooling-actions{grid-column:1/-1;justify-content:flex-start;padding-left:72px}
+  .cooling-history-row{grid-template-columns:auto minmax(0,1fr) auto;gap:7px}
+  .cooling-history-date{display:none}
+  .parallel-grid{grid-template-columns:1fr}
+  .mood-calendar{min-width:360px}
+  .mood-day{min-height:48px}
+  .animal-panel{align-items:flex-start;gap:12px;padding:15px}
+  .animal-emoji{font-size:36px}
+  .capsule-card{grid-template-columns:auto minmax(0,1fr)}
+  .capsule-actions{grid-column:1/-1;justify-content:flex-start;padding-left:57px}
+  .capsule-preview{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+}

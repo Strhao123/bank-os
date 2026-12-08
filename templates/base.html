@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}个人账本{% endblock %}</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#1e5687">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/common.css') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/modules.css') }}">
 {% block extra_css %}{% endblock %}
@@ -37,6 +41,10 @@
         <span class="nav-icon"><svg viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span>
         <span class="nav-label">统计</span>
       </a>
+      <a class="nav-item {% if request.path=='/lab' %}active{% endif %}" href="/lab">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M9 3h6"/><path d="M10 3v6l-5.5 9.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3"/><line x1="7.5" y1="15" x2="16.5" y2="15"/></svg></span>
+        <span class="nav-label">实验室</span>
+      </a>
     </nav>
     <div class="sidebar-bottom"><span class="dot"></span>数据仅保存在本机</div>
   </aside>
@@ -46,7 +54,7 @@
         <h1>{% block page_heading %}总览{% endblock %}</h1>
         <p>{% block page_description %}记录、管理并理解你的个人财务{% endblock %}</p>
       </div>
-      <div class="topbar-meta">{% block page_actions %}{% endblock %}<button class="btn btn-secondary lock-btn" type="button" onclick="lockSite()" title="立即锁定网站，需重新输入密码">锁定网站</button></div>
+      <div class="topbar-meta">{% block page_actions %}{% endblock %}<a class="btn btn-secondary settings-btn" href="/settings" title="设置">⚙ 设置</a><button class="btn btn-secondary lock-btn" type="button" onclick="lockSite()" title="立即锁定网站，需重新输入密码">锁定网站</button></div>
     </header>
     <section class="page-content">{% block content %}{% endblock %}</section>
   </main>
