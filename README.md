@@ -137,9 +137,12 @@ python app.py
 
 双击 `save-version.bat`：
 
-1. 输入版本号（例如 `v2.1`）；
-2. 自动 `git add -A`、提交、打 annotated tag；
-3. 把 `main` 分支和该版本 tag 推送到 `https://github.com/Strhao123/bank.git`。
+1. 输入版本号（例如 `v2.1`），不能为空、不能重复、不能含空格；
+2. 先跑 `scripts/snapshot_db.py` 给 `data/ledger.db` 做一致性快照（应用开着也没关系，快照失败会中止，避免推上去一份不完整的库）；
+3. `git add -A`、提交、打 annotated tag；没有新改动时只推送、不新建提交、不重复打 tag；
+4. 把 `main` 分支和该版本 tag 推送到 `https://github.com/Strhao123/bank.git`。
+
+> 点一次就完成"提交 + 推送"，不需要再开命令行。
 
 首次推送需要登录 GitHub（浏览器授权或 Personal Access Token）。如果本机使用 Clash 等本地代理，脚本会检测 `127.0.0.1:12000` 并自动设置 `HTTPS_PROXY`；代理端口不同可先设置环境变量 `GIT_PROXY`，例如：
 
@@ -162,6 +165,7 @@ python -m unittest discover -s tests -v
 
 ```
 app.py                  Flask 路由、SQLite 迁移、云端模型流式代理
+scripts/snapshot_db.py  提交前给 ledger.db 做一致性快照（save-version.bat 调用）
 templates/              Jinja2 页面（含 lab.html 金钱实验室、settings.html）
 static/css/             视觉规范与页面组件（含 lab.css / settings.css）
 static/js/              页面逻辑（accounts.js / modules.js / transactions.js / lab.js / sbti-art.js / settings.js）
