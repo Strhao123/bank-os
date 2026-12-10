@@ -1,7 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}银行卡管理{% endblock %}
 {% block page_heading %}银行卡管理{% endblock %}
-{% block page_description %}银行卡、微信与支付宝账户的资金、额度与每月限额{% endblock %}
 {% block page_actions %}<button class="btn btn-primary" onclick="openAccountForm()">添加账户</button>{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static',filename='css/accounts.css') }}">{% endblock %}
 {% block content %}

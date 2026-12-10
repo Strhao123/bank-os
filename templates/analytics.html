@@ -1,7 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}财务统计{% endblock %}
 {% block page_heading %}财务统计{% endblock %}
-{% block page_description %}收支结构、账户资产负债与财务分析{% endblock %}
 {% block content %}
 <div class="toolbar">
   <div class="filters">
@@ -23,29 +22,29 @@
 
 <div class="two-col">
   <div class="panel">
-    <div class="panel-head"><h3 id="analyticsCategoryTitle">收支分类</h3><span class="subtle">按金额降序</span></div>
+    <div class="panel-head"><h3 id="analyticsCategoryTitle">收支分类</h3></div>
     <div id="analyticsCategories" class="category-list"></div>
   </div>
   <div class="panel">
-    <div class="panel-head"><h3>账户资产与负债</h3><span class="subtle">含微信 / 支付宝</span></div>
-    <div id="analyticsAccounts" class="category-list list-scroll"></div>
+    <div class="panel-head"><h3>额度使用</h3></div>
+    <div id="analyticsLimits" class="category-list"></div>
   </div>
 </div>
 
 <div class="panel">
   <div class="panel-head">
-    <h3>额度使用</h3>
-    <span class="subtle" id="analyticsLimitHint">月限额按自然月统计 · 仅显示已设置月限额的账户</span>
+    <h3>账户资产与负债</h3>
+    <div class="bs-headline">
+      <span>净资产 <b id="bsNet">¥0.00</b></span>
+      <span class="subtle" id="bsRatio"></span>
+    </div>
   </div>
-  <div id="analyticsLimits" class="category-list"></div>
+  <div id="bsList" class="bs-list"></div>
 </div>
 
 <div class="panel" id="reportPanel">
   <div class="panel-head">
-    <div>
-      <h3>财务分析报告</h3>
-      <p class="subtle" id="reportModel">由本地 Ollama 模型基于当前月份的账本数据生成</p>
-    </div>
+    <h3>财务分析报告</h3>
     <div class="report-actions">
       <button class="btn btn-secondary hidden" id="reportCopy">复制</button>
       <button class="btn btn-secondary hidden" id="reportExport">导出 .md</button>
@@ -53,30 +52,21 @@
     </div>
   </div>
   <div class="report-status hidden" id="reportStatus"></div>
-  <div class="report-body" id="reportBody">
-    <p class="report-placeholder" id="reportPlaceholder">点击“生成财务报告”，系统会汇总本月收支、分类明细、账户余额与额度使用情况，调用本地 Ollama 生成分析报告。使用前请确认 <code>ollama serve</code> 已运行，并已下载模型（默认 <code>qwen2.5:3b</code>）。</p>
-  </div>
+  <div class="report-body" id="reportBody"></div>
   <div class="report-error hidden" id="reportError"></div>
-  <div class="report-note" id="reportNote">报告仅在本机生成，账本数据不会上传到外部服务。</div>
 </div>
 
 <div class="panel" id="roastPanel">
   <div class="panel-head">
-    <div>
-      <h3>AI 毒舌管家</h3>
-      <p class="subtle" id="roastModel">让本地模型用毒舌但善良的方式点评这个月</p>
-    </div>
+    <h3>AI 毒舌管家</h3>
     <div class="report-actions">
       <button class="btn btn-secondary hidden" id="roastCopy">复制</button>
-      <button class="btn btn-primary" id="roastGenerate">让管家吐槽一下</button>
+      <button class="btn btn-secondary" id="roastGenerate">让管家吐槽一下</button>
     </div>
   </div>
   <div class="report-status hidden" id="roastStatus"></div>
-  <div class="report-body" id="roastBody">
-    <p class="report-placeholder">点一下“让管家吐槽一下”，它会结合本月收支、分类、冲动消费、心情和冷静室数据，写一段 250–400 字的月度吐槽。纯属娱乐，不构成财务建议。</p>
-  </div>
+  <div class="report-body" id="roastBody"></div>
   <div class="report-error hidden" id="roastError"></div>
-  <div class="report-note" id="roastNote">由本地 Ollama 生成，账本数据不会上传。</div>
 </div>
 {% endblock %}
 {% block extra_js %}<script src="{{ url_for('static',filename='js/modules.js') }}"></script><script>initAnalytics();</script>{% endblock %}

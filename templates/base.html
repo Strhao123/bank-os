@@ -4,11 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}个人账本{% endblock %}</title>
-<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/static/icons/favicon-16.png">
+<link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="theme-color" content="#1e5687">
+<meta name="theme-color" content="#B73F42">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/common.css') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/modules.css') }}">
 {% block extra_css %}{% endblock %}
@@ -46,19 +48,20 @@
         <span class="nav-label">实验室</span>
       </a>
     </nav>
-    <div class="sidebar-bottom"><span class="dot"></span>数据仅保存在本机</div>
+    <div class="sidebar-bottom"><span class="dot"></span>账本保存在本机</div>
   </aside>
   <main class="main-content">
     <header class="topbar">
       <div>
         <h1>{% block page_heading %}总览{% endblock %}</h1>
-        <p>{% block page_description %}记录、管理并理解你的个人财务{% endblock %}</p>
       </div>
       <div class="topbar-meta">{% block page_actions %}{% endblock %}<a class="btn btn-secondary settings-btn" href="/settings" title="设置">⚙ 设置</a><button class="btn btn-secondary lock-btn" type="button" onclick="lockSite()" title="立即锁定网站，需重新输入密码">锁定网站</button></div>
     </header>
     <section class="page-content">{% block content %}{% endblock %}</section>
   </main>
 </div>
+<div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true"></div>
+<div class="sr-live" id="srLive" role="status" aria-live="polite"></div>
 <script src="{{ url_for('static',filename='js/common.js') }}"></script>
 {% block extra_js %}{% endblock %}
 </body>

@@ -1,5 +1,5 @@
-import csv, hmac, io, json, os, secrets, shutil, sqlite3, tempfile, threading, urllib.error, urllib.request, uuid, zipfile
-from datetime import date, datetime, timedelta
+import csv, hmac, io, json, math, mimetypes, os, re, secrets, shutil, sqlite3, tempfile, threading, time, urllib.error, urllib.request, uuid, zipfile
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
 
@@ -10,8 +10,63 @@ COVER_DIR = os.path.join(APP_DIR, 'static', 'uploads', 'covers')
 os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(COVER_DIR, exist_ok=True)
 
+# ---------- 时区 ----------
+# 基础镜像（python:3.12-slim）默认是 UTC。账本是给一个人用的本地应用，
+# 「今天」「本月」和账单的创建时间都必须是本地时间，所以这里显式钉住时区，
+# 不依赖容器的 TZ 设置——否则 Docker 里跑会比北京时间慢 8 小时。
+#
+# 注意：只在 POSIX 上改进程时区。Windows 的 C 运行时解析不了 "Asia/Shanghai"
+# 这种 IANA 名称，设了反而会把本地时间当成 UTC；而 Windows 主机本身就是本地
+# 时区，不需要动。
+APP_TZ = os.environ.get('APP_TZ', 'Asia/Shanghai')
+if os.name == 'posix' and hasattr(time, 'tzset'):
+    os.environ['TZ'] = APP_TZ
+    try:
+        time.tzset()
+    except OSError:
+        pass
+
+
+def _resolve_tz(name):
+    """解析时区。
+
+    优先用 IANA 时区数据（容器内有系统 tzdata，Windows 装了 tzdata 包也行）；
+    拿不到就退回内置的固定偏移表，保证「无论跑在哪」换算结果都一样。
+    既没有时区数据、又不在固定偏移表里时才退回系统本地时区。
+    """
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        pass
+    fixed = _FIXED_UTC_OFFSET.get(name)
+    if fixed is not None:
+        return timezone(timedelta(hours=fixed))
+    return None
+
+
+# 常见无夏令时的时区，作为 zoneinfo 不可用时的确定性兜底
+_FIXED_UTC_OFFSET = {
+    'Asia/Shanghai': 8, 'Asia/Chongqing': 8, 'Asia/Harbin': 8,
+    'Asia/Hong_Kong': 8, 'Asia/Macau': 8, 'Asia/Taipei': 8,
+    'Asia/Singapore': 8, 'UTC': 0, 'Etc/UTC': 0,
+}
+
+LOCAL_TZ = _resolve_tz(APP_TZ)
+
+# Windows 注册表里 .js 可能被登记成 text/plain，浏览器会拒绝执行脚本。
+# 显式声明前端资源的 MIME，避免静态文件在部分机器上直接失效。
+for _ext, _type in (('.js', 'application/javascript'), ('.mjs', 'application/javascript'),
+                    ('.css', 'text/css'), ('.json', 'application/json'),
+                    ('.webmanifest', 'application/manifest+json'),
+                    ('.svg', 'image/svg+xml'), ('.webp', 'image/webp'),
+                    ('.woff2', 'font/woff2')):
+    mimetypes.add_type(_type, _ext)
+
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 64 * 1024 * 1024
+# 本地单人应用：模板改动立即生效，避免“改了页面没变化”的排查成本
+app.config['TEMPLATES_AUTO_RELOAD'] = True
 
 # ---------- 访问密码 ----------
 # 密码与密钥都可通过环境变量覆盖；未配置时使用默认密码 123456。
@@ -111,9 +166,6 @@ CHANNELS = ('bank','wechat','alipay')
 CHANNEL_LABELS = {'bank':'银行卡','wechat':'微信','alipay':'支付宝'}
 COVER_EXTS = {'png','jpg','jpeg','webp','gif'}
 COVER_MAX_BYTES = 5 * 1024 * 1024
-DEFAULT_OLLAMA_BASE = 'http://127.0.0.1:11434'
-# 默认使用轻量中文模型：3B / Q4_K_M 约占用 2.5GB 内存，普通笔记本可离线运行。
-DEFAULT_OLLAMA_MODEL = 'qwen2.5:3b'
 
 
 def connect():
@@ -139,6 +191,9 @@ def connect():
     # 机构分组的自定义顺序：name 存分组键（银行名，或「微信」「支付宝」）
     conn.execute('''CREATE TABLE IF NOT EXISTS group_order (
         name TEXT PRIMARY KEY, sort_order INTEGER NOT NULL DEFAULT 0)''')
+    # 应用级配置（模型 provider / 地址 / 模型名 / 密钥），随数据库一起备份
+    conn.execute('''CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')''')
     conn.execute('''CREATE TABLE IF NOT EXISTS transfers (
         id INTEGER PRIMARY KEY AUTOINCREMENT, from_account_id INTEGER, to_account_id INTEGER,
         amount REAL NOT NULL, transfer_type TEXT NOT NULL DEFAULT 'transfer',
@@ -196,6 +251,15 @@ def connect():
         except sqlite3.OperationalError as exc:
             if 'duplicate column' not in str(exc).lower():
                 raise
+    # 已移除本地 Ollama 支持：清掉遗留的本地模型配置，避免继续指向 11434
+    legacy = conn.execute(
+        "SELECT key FROM app_settings WHERE key='ai.provider' "
+        "OR (key='ai.base_url' AND value LIKE '%:11434%')").fetchall()
+    if legacy:
+        keys = {r['key'] for r in legacy}
+        if 'ai.base_url' in keys:  # 旧的本地配置整组清空，让用户重新填云端接口
+            conn.execute("DELETE FROM app_settings WHERE key IN ('ai.base_url','ai.model','ai.api_key')")
+        conn.execute("DELETE FROM app_settings WHERE key='ai.provider'")
     conn.commit()
     return conn
 
@@ -356,6 +420,33 @@ def validate_transaction(data):
         raise ValueError('心情选项不正确')
     impulse = parse_active(data.get('impulse', 0), 0)
     return kind, amount, category, tx_date, note, account_id, mood, impulse
+
+
+def created_at_local(value):
+    """把 created_at 换成本地时间文本（精确到秒）。
+
+    created_at 由 SQLite 的 CURRENT_TIMESTAMP 写入，存的是 UTC 且不带时区标记。
+    这里按 APP_TZ 换成目标时区，不依赖进程默认时区——容器默认是 UTC，
+    直接 astimezone() 会等于没转换，显示出来就慢 8 小时。
+    """
+    if not value:
+        return ''
+    text = str(value).strip()
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S.%f'):
+        try:
+            utc = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+            local = utc.astimezone(LOCAL_TZ) if LOCAL_TZ else utc.astimezone()
+            return local.strftime('%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            continue
+    return text
+
+
+def with_created_at(rows):
+    """给账单行补上本地时间的创建时间，原始 UTC 值保留以便核对。"""
+    for row in rows:
+        row['created_at_local'] = created_at_local(row.get('created_at'))
+    return rows
 
 
 def insert_transaction(conn, kind, amount, category, tx_date, note='', account_id=None,
@@ -837,151 +928,564 @@ def parse_challenge_payload(data, existing=None):
     return dict(title=title, category=category, start_date=start_date, end_date=end_date, active=active)
 
 
-# ---------------- 金钱动物 ----------------
+# ---------------- SBTI 人格 ----------------
+#
+# 数据来源：SBTI（Silly Behavioral Type Indicator）公开规则
+#   · 15 维度 = 5 模型 × 3 维度，每维 L / M / H 三档
+#   · 25 个标准人格模板，按 15 位模式串做曼哈顿距离匹配
+#   · 相似度 = max(0, round((1 - 距离 / 30) * 100))，最佳 < 60% 兜底 HHHH
+#   · DRUNK 依赖原版测评的饮酒门控题，账本无法触发，仅作为图鉴收录
+#
+# 与原版的差异（必须显式说明，不伪装成原版测评）：
+#   原版靠 30 道自评题得到 15 维；账本没有问卷，只能用账单行为做「代理推演」。
+#   每个维度都绑定唯一的可观测信号，并把信号原样展示给用户核对。
 
-def money_animal_payload(conn, today=None):
+SBTI_MODELS = [
+    {'code': 'S', 'name': '自我模型', 'desc': '你怎么看自己', 'dims': ['S1', 'S2', 'S3']},
+    {'code': 'E', 'name': '情感模型', 'desc': '你怎么对待感情', 'dims': ['E1', 'E2', 'E3']},
+    {'code': 'A', 'name': '态度模型', 'desc': '你怎么看世界', 'dims': ['A1', 'A2', 'A3']},
+    {'code': 'Ac', 'name': '行动驱力模型', 'desc': '你怎么做事', 'dims': ['Ac1', 'Ac2', 'Ac3']},
+    {'code': 'So', 'name': '社交模型', 'desc': '你怎么社交', 'dims': ['So1', 'So2', 'So3']},
+]
+
+# proxy 是账本里用来推演该维度的唯一信号，UI 会原样展示，便于用户核对
+SBTI_DIMS = [
+    {'key': 'S1', 'name': '自尊自信', 'low': '严重自我怀疑', 'mid': '自信随境波动', 'high': '内心稳定有数',
+     'proxy': '结余率'},
+    {'key': 'S2', 'name': '自我清晰度', 'low': '自我认知模糊', 'mid': '偶尔被情绪干扰', 'high': '对自身门儿清',
+     'proxy': '备注填写率'},
+    {'key': 'S3', 'name': '核心价值', 'low': '偏重舒适安全', 'mid': '上进与躺平拉锯', 'high': '目标/信念驱动',
+     'proxy': '长期投入占比'},
+    {'key': 'E1', 'name': '依恋安全感', 'low': '高警觉高焦虑', 'mid': '信任与试探交替', 'high': '信任关系、不易受扰',
+     'proxy': '负向心情占比'},
+    {'key': 'E2', 'name': '情感投入度', 'low': '克制投入、门禁严', 'mid': '投入但留后手', 'high': '全情投入',
+     'proxy': '人情支出占比'},
+    {'key': 'E3', 'name': '边界与依赖', 'low': '容易黏人', 'mid': '可调节型依赖', 'high': '重视独立空间',
+     'proxy': '支出分类跨度'},
+    {'key': 'A1', 'name': '世界观倾向', 'low': '防御性怀疑', 'mid': '观望型', 'high': '善意信任',
+     'proxy': '信用额度使用率'},
+    {'key': 'A2', 'name': '规则与灵活度', 'low': '偏自由灵活', 'mid': '该守则守', 'high': '秩序感强',
+     'proxy': '月限额遵守情况'},
+    {'key': 'A3', 'name': '人生意义感', 'low': '意义感低', 'mid': '半开机状态', 'high': '有方向感',
+     'proxy': '挑战与时间胶囊'},
+    {'key': 'Ac1', 'name': '动机导向', 'low': '避险为先', 'mid': '混合动机', 'high': '成果成长驱动',
+     'proxy': '非工资收入占比'},
+    {'key': 'Ac2', 'name': '决策风格', 'low': '决策犹豫', 'mid': '正常犹豫', 'high': '果断不回头',
+     'proxy': '冲动消费率'},
+    {'key': 'Ac3', 'name': '执行模式', 'low': '拖延到死线', 'mid': '看时机发挥', 'high': '强推进欲',
+     'proxy': '冷静室决策率'},
+    {'key': 'So1', 'name': '社交主动性', 'low': '慢热被动', 'mid': '弹性社交', 'high': '主动打开场子',
+     'proxy': '人情+娱乐笔数占比'},
+    {'key': 'So2', 'name': '人际边界感', 'low': '想亲近融合', 'mid': '看对象调节', 'high': '边界感强',
+     'proxy': '人情笔均金额'},
+    {'key': 'So3', 'name': '表达与真实度', 'low': '直接不绕', 'mid': '看气氛说话', 'high': '分层发放真实感',
+     'proxy': '心情记录率'},
+]
+SBTI_DIM_ORDER = [d['key'] for d in SBTI_DIMS]
+SBTI_DIM_MAP = {d['key']: d for d in SBTI_DIMS}
+SBTI_LEVEL_VALUE = {'L': 1, 'M': 2, 'H': 3}
+SBTI_LEVEL_LABEL = {'L': '低', 'M': '中', 'H': '高'}
+
+# 25 个标准人格 + 2 个特殊人格。pattern 顺序：S1-S2-S3 / E1-E2-E3 / A1-A2-A3 / Ac1-Ac2-Ac3 / So1-So2-So3
+SBTI_TYPES = [
+    {'code': 'CTRL', 'name': '拿捏者', 'tagline': '怎么样，被我拿捏了吧？',
+     'pattern': 'HHH-HMH-MHH-HHH-MHM', 'rarity': 'SR', 'share': '3.2%',
+     'traits': ['计划表永远比别人的细', '混乱里第一个站出来收拾', '对「失控」过敏'],
+     'desc': '恭喜您，您测出了全中国最为罕见的人格，您是宇宙熵增定律的天然反抗者！全世界所谓成功人士里，99.99%都是您的拙劣模仿者。CTRL人格，是行走的人形自走任务管理器，普通人眼中的「规则」，在您这里只是出厂的基础参数设置；凡人所谓的「计划」，对您而言不过是心血来潮的随手涂鸦。拥有一个CTRL朋友意味着什么？意味着你的人生导航系统会变得更加精准、高效。因为CTRL最会拿捏了。CTRL会在你人生列车即将脱轨的前一秒，用一个「Ctrl+S」帮你硬核存档，再用一套无法拒绝的逻辑把你强行拽回正轨。他们是你混乱生活最后的备份盘，是宇宙崩塌前唯一还亮着的那个重启键。'},
+    {'code': 'ATM-er', 'name': '送钱者', 'tagline': '你以为我很有钱吗？',
+     'pattern': 'HHH-HHM-HHH-HMH-MHL', 'rarity': 'SR', 'share': '3.5%',
+     'traits': ['习惯性先替别人兜底', '付出很少被记账', '累了也不说'],
+     'desc': '恭喜您，您竟然测出了这个世界上最稀有的人格。您或将成为金融界的未解之谜——是的，ATM-er不一定真的「送钱」，但可能永远在「支付」。支付时间、支付精力、支付耐心、支付一个本该安宁的夜晚。因此像一部老旧但坚固的ATM机，插进去的是别人的焦虑和麻烦，吐出来的是「没事，有我」的安心保证。您的人生就是一场盛大的、无人喝彩的单人付账秀。您竟用磐石般的可靠，承受了瀑布般的索取，偶尔夜深人静才会对着账单——可能是精神上的——发出一声叹息：我这该死的、无处安放的责任心啊。'},
+    {'code': 'Dior-s', 'name': '屌丝', 'tagline': '等着我屌丝逆袭。',
+     'pattern': 'MHM-MMH-MHM-HMH-LHL', 'rarity': 'N', 'share': '6.4%',
+     'traits': ['看穿消费主义的套路', '不追风口，也不焦虑', '快乐成本极低'],
+     'desc': '恭喜！您并非屌丝，您是犬儒主义先贤第欧根尼失散多年的精神传人，因为屌丝的全称是Diogenes\' Original Realist-sage。Dior-s人格，是对当代消费主义陷阱和成功学PUA最彻底的蔑视。他们不是「不求上进」，而是早已看穿一切「上进」的尽头不过是更高级的牢房。屌丝有着大智慧。当别人在追逐风口，被时代的巨浪拍得七荤八素时，Dior-s早已在自己的精神木桶里晒着太阳，达到了「人桶合一」的至高境界。他们信奉的不是空话，是经过亿万次实践检验的物理法则与生物本能：一、躺着比站着舒服；二、饭点到了就得干饭。'},
+    {'code': 'BOSS', 'name': '领导者', 'tagline': '方向盘给我，我来开。',
+     'pattern': 'HHH-HMH-MMH-HHH-LHL', 'rarity': 'SR', 'share': '3.1%',
+     'traits': ['默认自己是决策中心', '效率是信仰', '对自己比对别人狠'],
+     'desc': 'BOSS是一个手里永远拿着方向盘的人。哪怕油箱已经亮了红灯，哪怕导航在胡说八道，你都会面无表情地说一句：我来开。然后真的把车开到了目的地。该人格拥有独立的物理法则——永恒向上定律。BOSS人格看世界，就像玩通关了的玩家在看新手教程。效率是他们的信仰，秩序是他们的呼吸。他们不是「自带领袖气场」，他们本身就是人形的气场发生器，方圆五米内，空气都会自动变得严肃而高效。他们眼中的「自我突破」，约等于普通人眼中的「自虐」。今天掌握一门新语言，明天考下一个专业证书，后天就计划殖民火星。你说这太卷了，他会用一种看弱鸡的眼神看着你：不是我太狠，是你太松。'},
+    {'code': 'THAN-K', 'name': '感恩者', 'tagline': '我感谢苍天！我感谢大地！',
+     'pattern': 'MHM-HMM-HHM-MMH-MHL', 'rarity': 'N', 'share': '6.2%',
+     'traits': ['总能找到感谢的理由', '情绪自给自足', '把坏事翻译成好事'],
+     'desc': '恭喜您，您测出了全中国最为罕见的人格。您应当感谢我！感谢您在此刻拥有了生命的滋润！倘若您上班路上堵车了？您也应当说一句：我感谢这次堵车，它让我有更多时间聆听这首美妙的歌曲，并欣赏窗外每一张因焦虑而扭曲的脸庞，让我更珍惜内心的平静。是的，THAN-K拥有温润如玉的性格和海纳百川的胸怀。他们眼中的世界没有完全的坏人，只有「尚未被感恩光芒照耀到的朋友」。拥有一个THAN-K朋友，就像身边多了一个永不枯竭的正能量发射塔。TA甚至能帮你从墙角的霉斑里发现一幅梵高风格的星空图。'},
+    {'code': 'OH-NO', 'name': '哦不人', 'tagline': '哦不！我怎么会是这个人格？！',
+     'pattern': 'HHL-LMH-LHH-HHM-LHL', 'rarity': 'SSR', 'share': '1.8%',
+     'traits': ['提前彩排所有坏结果', '对边界有洁癖', '把风险掐死在萌芽'],
+     'desc': '「哦不！」并非恐惧的尖叫，而是一种顶级的智慧。当普通人看到一个杯子放在桌沿，哦不人看到的是一场由「水渍-短路-火灾-全楼疏散-经济损失-蝴蝶效应-世界末日」构成的灾难史诗。于是，伴随着一声发自灵魂深处的Oh, no!，他们会以迅雷不及掩耳之势把杯子挪到桌子正中央，然后再垫上一张吸水杯垫。哦不人对「边界」有一种近乎偏执的尊重：你的就是你的，我的就是我的。所有意外和风险都已经在他的「Oh, no!」声中，被扼杀在了萌芽状态。他们是秩序的守护神，是混乱世界里最后那批神经绷得很直的体面人。'},
+    {'code': 'GOGO', 'name': '行者', 'tagline': 'gogo go~ 出发咯',
+     'pattern': 'HHM-HMH-MMH-HHH-MHM', 'rarity': 'R', 'share': '4.7%',
+     'traits': ['想到就做，不预演', '清单只有一个状态：已完成', '不太纠结意义'],
+     'desc': '经研究发现，GOGO人格的大脑构造与常人有根本性不同。GOGO活在一个极致的「所见即所得」世界里，人生信条简单粗暴到令人发指：只要我闭上眼睛，天就是黑的；只要我把钱都花了，我就没有钱了；只要我站在斑马线上，我现在就是行人了。逻辑完美闭环，根本无法反驳。别人还在为「先有鸡还是先有蛋」而辩论，GOGO行者已经把鸡和蛋一起做成了一盘「鸡生蛋，蛋生鸡之终极奥义盖浇饭」。他们不是在「解决问题」，他们是在「清除待办事项」。对他们来说，世界上只有两种状态：已完成，和即将被我完成。'},
+    {'code': 'SEXY', 'name': '尤物', 'tagline': '您就是天生的尤物！',
+     'pattern': 'HMH-HHL-HMM-HMM-HLH', 'rarity': 'SR', 'share': '3.6%',
+     'traits': ['存在感天生超标', '不需要卖力表达', '把日子过成装饰'],
+     'desc': '当您走进一个房间，照明系统会自动将您识别为天生的尤物，并自觉调暗亮度，以避免能源浪费。当您微笑时，您就变成了微笑着的尤物，周围的空气湿度也会显著下降，因为水蒸气都凝结成了人眼中的爱心。无论是谁，都容易对您的存在产生一种超标的注意力。传说，如果有足够多的SEXY人格聚集在一起开派对，其释放出的综合魅力能量足以暂时扭曲时空结构，让参加者产生「时间变慢了」的幸福错觉。他们不需要卖力表达，很多时候，单是存在本身就已经很像一篇华丽到过分的赋。'},
+    {'code': 'LOVE-R', 'name': '多情者', 'tagline': '爱意太满，现实显得有点贫瘠。',
+     'pattern': 'MLH-LHL-HLH-MLM-MLH', 'rarity': 'SR', 'share': '3.4%',
+     'traits': ['情绪分辨率极高', '容易为小事动容', '一直在找同频的人'],
+     'desc': 'LOVE-R人格像远古神话时代幸存至今的珍稀物种，其存在概率比你在马桶里钓到作者胳膊的概率还低。您简直是这个钢铁森林时代最后的、也是最不合时宜的吟游诗人。因为您的情感处理器不是二进制的，而是彩虹制的。一片落叶，在常人眼里只是「秋天来了」，在LOVE-R眼中，则是一场关于轮回、牺牲与无言之爱的十三幕悲喜剧。您内心世界像一座永不关门的主题公园，一生都在寻找那个能看懂园区地图、并愿意陪你坐旋转木马直到宇宙尽头的灵魂伴侣。'},
+    {'code': 'MUM', 'name': '妈妈', 'tagline': '或许...我可以叫你妈妈吗....?',
+     'pattern': 'MMH-MHL-HMM-LMM-HLL', 'rarity': 'R', 'share': '5.1%',
+     'traits': ['先感知别人的情绪', '照顾人比照顾自己熟练', '对自己总是打折'],
+     'desc': '恭喜您，您测出了全中国最稀有的妈妈人格。是的，在混沌未开、时间尚无姓名之前，在第一颗恒星打出第一个嗝之前，就已经有了妈妈。妈妈人格的底色是温柔，擅长感知情绪，具有超强共情力，知道什么时候该停下来，什么时候该对自己说一句「算了」。妈妈像一个医生，治愈了别人的不开心。只可惜，当妈妈落泪时，TA给自己的药，剂量总是比给别人小一号。MUM对自己的温柔，常常打了折。'},
+    {'code': 'FAKE', 'name': '伪人', 'tagline': '已经，没有人类了。',
+     'pattern': 'HLM-MML-MLM-MLM-HLH', 'rarity': 'R', 'share': '4.9%',
+     'traits': ['场合切换毫无延迟', '面具戴久了成了本体', '很难说清哪个是真的自己'],
+     'desc': 'SCP基金会紧急报告：项目编号SCP-CN-████「伪人」。在社交场合，伪人是八面玲珑的存在，因为他们切换人格面具比切换手机输入法还快。上一秒还是推心置腹的铁哥们模式，下一秒领导来了，瞬间切换成沉稳可靠好员工模式，连脸上的光泽度和卷曲度都会发生微调。你以为你交到了一个真心懂你的朋友？醒醒。你只是幸运地遇到了一个善于伪装、高性能的仿生人罢了。夜深人静时，伪人把面具一层层摘下来，最后才发现，面具下空得很，正是这些面具构成了自己。'},
+    {'code': 'OJBK', 'name': '无所谓人', 'tagline': '我说随便，是真的随便。',
+     'pattern': 'MMH-MMM-HML-LMM-MML', 'rarity': 'N', 'share': '7.3%',
+     'traits': ['口头禅是「都行」', '不为选择消耗自己', '淡定得让人有点恼'],
+     'desc': '让我们直面这个词的粗犷本质：OJBK。这已经不是一种人格，而是一种统治哲学。当凡人面临「中午吃米饭还是面条」的世纪抉择时，大脑在激烈燃烧卡路里；而OJBK人格，会用一种批阅奏章般的淡然，轻飘飘地吐出两个字：都行。这不是没主见，这是在告诉你：尔等凡俗的选择，于朕而言，皆为蝼蚁。为什么不争执？因为跟草履虫辩论宇宙的未来毫无意义。为什么不较真？因为帝王不会在意脚下的尘埃是往左飘还是往右飘。'},
+    {'code': 'MALO', 'name': '吗喽', 'tagline': '人生是个副本，而我只是一只吗喽。',
+     'pattern': 'MLH-MHM-MLH-MLH-LMH', 'rarity': 'R', 'share': '4.8%',
+     'traits': ['规则能绕就绕', '脑洞比计划多', '主打情绪稳定'],
+     'desc': '朋友，你不是「童心未泯」，你压根就没进化。你的灵魂还停留在那个挂在树上荡秋千、看见香蕉就两眼放光的快乐时代。当人类祖先决定从树上下来、学会直立行走、穿上西装打领带时，吗喽人格的祖先在旁边的大树上看着他们，挠了挠屁股，嘴里发出一声不屑的「吱」。他们看透了一切：所谓的「文明」，不过是一场最无聊、最不好玩的付费游戏。规则偶尔是可以打破的，天花板是用来倒挂的，会议室是用来表演后空翻的。MALO本身就是一个从巨大脑洞里掉出来、忘了关门的奇思妙想。'},
+    {'code': 'JOKE-R', 'name': '小丑', 'tagline': '原来我们都是小丑。',
+     'pattern': 'LLH-LHL-LML-LLL-MLM', 'rarity': 'SSR', 'share': '1.5%',
+     'traits': ['气氛组常驻', '用大笑盖住别的声音', '越热闹越孤单'],
+     'desc': '请注意，JOKE-R人格不是一个「人」，更像一个把笑话穿在身上的小丑。你打开一层，是个笑话；再打开一层，是个段子；你一层层打开，直到最后，你发现最里面……是空的，只剩下一点微弱的回声在说：哈，没想到吧。JOKE-R是社交场合的气氛组组长兼唯一指定火力输出。有他们在，场子就不会冷。所有人前仰后合地笑着，而笑得最开心的，往往也是他们自己——用最大的笑声，盖住心碎的声音。'},
+    {'code': 'WOC!', 'name': '握草人', 'tagline': '卧槽，我怎么是这个人格？',
+     'pattern': 'HHL-HMH-MMH-HHM-LHH', 'rarity': 'SR', 'share': '3.3%',
+     'traits': ['表面大惊小怪，后台冷静', '只围观不掺和', '看破不说破'],
+     'desc': '我们发现了一种神奇的生物——WOC!人。他们拥有两种完全独立的操作系统：一个叫「表面系统」，负责发出「我操」「牛逼」「啊？」等一系列大惊小怪的拟声词；另一个叫「后台系统」，负责冷静分析：嗯，果然不出我所料。WOC!人只会卧槽，不会多管闲事，因为他们深知，给傻逼讲道理，就像扶着烂泥上墙，不仅浪费体力，还弄自己一手屎。所以他们选择，握着一根智慧的大草，用一声饱含深情的「WOC！」来为这个疯狂的世界献上最高敬意。'},
+    {'code': 'THIN-K', 'name': '思考者', 'tagline': '已深度思考100s。',
+     'pattern': 'HHL-HMH-MLH-MHM-LHH', 'rarity': 'SR', 'share': '3.2%',
+     'traits': ['凡事先问为什么', '信息要过三道筛', '独处是在整理硬盘'],
+     'desc': '经研究发现，THIN-K人格的大脑构造与常人有根本性不同。正如名称所示，您的大脑长时间处于思考状态。您十分会审判信息，注重论点、论据、逻辑推理、潜在偏见，乃至「作者本人三代以内思想背景调查报告」的全套材料。在这个信息爆炸的时代，您绝不会轻易盲从，会在关系中衡量利弊，也十分捍卫自己的自我空间。当别人看到您独处时在发呆？愚蠢，那不是发呆，那是您的大脑正在对今天接收到的所有信息进行分类、归档和销毁。'},
+    {'code': 'SHIT', 'name': '愤世者', 'tagline': '这个世界，构石一坨。',
+     'pattern': 'HHL-HLH-LMM-HHM-LHH', 'rarity': 'SSR', 'share': '1.7%',
+     'traits': ['嘴上嫌弃，手上干活', '一边骂一边收拾烂摊子', '第二天照常上班'],
+     'desc': '恭喜您，SHIT人格是宇宙中已知的唯一一种稀有人格。所谓狗屎，并不是在抱怨，而是在进行一种神秘仪式。SHIT的行为模式是一场惊天动地的悖论戏剧。嘴上：这个项目简直是屎。手上：默默打开Excel，开始建构函数模型和甘特图。嘴上：这帮同事都是shit。手上：在同事搞砸之后，一边烦着，一边熬夜把烂摊子收拾得明明白白。嘴上：这个世界就是一坨shit，赶紧毁灭吧。手上：第二天早上七点准时起床，挤上shit一样的地铁，去干那份shit一样的工作。别怕，那不是世界末日的警报，那是他马上要开始拯救世界的冲锋号。'},
+    {'code': 'ZZZZ', 'name': '装死者', 'tagline': '我没死，我只是在睡觉。',
+     'pattern': 'MHL-MLH-LML-MML-LHM', 'rarity': 'R', 'share': '5.3%',
+     'traits': ['消息 99+ 也能不动', '死线前爆发', '不做就不会错'],
+     'desc': '恭喜您，您测出了全中国最稀有的装死人格。群里99+条消息您可以视而不见，但当有人发出「@全体成员还有半小时就截止了」的最后通牒时，您也许会像刚从千年古墓里苏醒一样，缓缓地敲出一个「收到」，然后在29分钟内，交出一份虽然及格的答卷。是的，直到「死线」这个唯一的、最高权限的指令出现，您就真正爆发了，不鸣则已，一鸣惊人。您向宇宙证明了一个真理：有时什么都不做，就不会做错。'},
+    {'code': 'POOR', 'name': '贫困者', 'tagline': '我穷，但我很专。',
+     'pattern': 'HHL-MLH-LMH-HHH-LHL', 'rarity': 'SSR', 'share': '1.4%',
+     'traits': ['把精力压成一束激光', '不重要的全部降噪', '认准的事钻到底'],
+     'desc': '恭喜您，您测出了【POOR-贫困者】。这个「贫困」不是钱包余额的判决书，更像一种欲望断舍离后的资源再分配。别人把精力撒成漫天二维码，你把精力压成一束激光，照哪儿，哪儿就开始冒烟。POOR的世界很简单：不重要的东西一律降噪，重要的东西狠狠干到底。热闹、社交、虚荣、到处刷存在感？抱歉，没空。你不是资源少，你是把资源全部灌进了一个坑里，所以看起来像贫困，实际上像矿井。一旦某件事被你认定值得钻，外界再吵也只是背景杂音。'},
+    {'code': 'MONK', 'name': '僧人', 'tagline': '没有那种世俗的欲望。',
+     'pattern': 'HHL-LLH-LLM-MML-LHM', 'rarity': 'SR', 'share': '3.5%',
+     'traits': ['个人空间神圣不可侵犯', '欲望淡到近乎没有', '不黏不缠'],
+     'desc': '当别人在KTV里参悟爱与恨的纠缠，MONK人格选择在家中参悟一份大道。MONK已然看破红尘，不希望闲人来扰其清修、破其道行。MONK的个人空间，是他们的结界，是他们的须弥山，是他们的绝对领域，神圣不可侵犯。踏入者，会感受到一种来自灵魂深处的窒息感。MONK们不黏不缠，因为在他们的世界观里，万物皆有其独立轨道。行星与行星之间保持着亿万公里的距离，才构成和谐宇宙，人与人之间为什么不行？'},
+    {'code': 'IMSB', 'name': '傻者', 'tagline': '认真的么？我真的是傻逼么？',
+     'pattern': 'LLM-LMM-LLL-LLL-MLM', 'rarity': 'SR', 'share': '3.8%',
+     'traits': ['内心两个小人天天打架', '想得多做得少', '行动力耗在内耗里'],
+     'desc': '恭喜您！您根本不在人类范畴内！您测出了百万年一遇的【IMSB】人格。IMSB人格的大脑里住着两个不死不休的究极战士：一个叫「我他妈冲了！」，另一个叫「我是个傻逼！」。当IMSB面对一个有好感的人时，前者会说：冲啊！去要微信！去约饭！爱要大声说出来！后者接着说：人家凭什么看得上你？你去了就是自取其辱！最终结果：盯着对方背影直到消失，然后掏出手机搜索「如何克服社交恐惧症」。IMSB不是真的傻，只是您的内心戏，可能比漫威宇宙所有电影加起来都长。'},
+    {'code': 'SOLO', 'name': '孤儿', 'tagline': '我哭了，我怎么会是孤儿？',
+     'pattern': 'LML-LLH-LHL-LML-LHM', 'rarity': 'SR', 'share': '3.3%',
+     'traits': ['先建墙再谈关系', '刺是保护不是攻击', '渴望被留下又怕受伤'],
+     'desc': '恭喜您，您测出了全中国最稀有的【SOLO-孤儿】人格。别急着哭，国王的加冕仪式，通常都是一个人。孤儿的自我价值感偏低，因此有时主动疏远他人，孤儿们在自己的灵魂外围建起了一座名为「莫挨老子」的万里长城。每一块砖，都是过去的一道伤口。孤儿就像一只把所有软肋都藏起来，然后用最硬的刺对着世界的刺猬。那满身的尖刺不是攻击，那是一句句说不出口的「别过来，我怕你也受伤」和「求求你，别离开」。'},
+    {'code': 'FUCK', 'name': '草者', 'tagline': '操！这是什么人格？',
+     'pattern': 'MLL-LHL-LLM-MLL-HLH', 'rarity': 'SSR', 'share': '1.6%',
+     'traits': ['规则对他无效', '情绪只有两个档位', '生命力旺盛到扎手'],
+     'desc': '恭喜您！您根本不在人类范畴内！您测出了百万年一遇的【FUCK】人格。人类文明城市里，出现了一株无法被任何除草剂杀死的、具有超级生命力的人形野草——那就是草者人格。它的学名，就叫FUCK。在FUCK的世界观里，世俗规则简直毫无意义，并且FUCK的情绪开关是物理拨片式的：FUCK YEAH和FUCK OFF。FUCK追求的不只是当下快感，也在追求一种在体内横冲直撞的生命力。当所有人都被驯化成了温顺家禽，FUCK则是荒野上最后那一声狼嚎。'},
+    {'code': 'DEAD', 'name': '死者', 'tagline': '我，还活着吗？',
+     'pattern': 'LLL-LLM-LML-LLL-LHM', 'rarity': 'SSR', 'share': '1.3%',
+     'traits': ['对什么都提不起劲', '看透了也就不争了', '沉默是最大的抗议'],
+     'desc': '恭喜您，您测出了全中国最为罕见的人格，只是「死者」这个名字实在有点晦气，所以也可以叫：Don\'t Expect Any Drives。死者已经看透了那些无意义的哲学思考，因此显得对一切「失去」了兴趣。死者们看世界的眼神，就像一位顶级玩家通关了所有主线、支线、隐藏任务，删档重开了999次之后，终于发现：这游戏压根就没意思。死者是超越了欲望和目标的终极贤者。他们的存在，就是对这个喧嚣世界最沉默也最彻底的抗议。'},
+    {'code': 'IMFW', 'name': '废物', 'tagline': '我真的...是废物吗？',
+     'pattern': 'LLH-LHL-LML-LLL-MLL', 'rarity': 'SSR', 'share': '1.2%',
+     'traits': ['自尊薄得像纸', '能精准找到最可靠的人', '给一颗糖还一片亮晶晶'],
+     'desc': '恭喜您，您测出的不是一个普通人格，您是一种极其珍稀的、仅占世界人口0.0001％的——【废物】。废物们的自尊通常有些脆弱，缺乏安全感，偶尔也会缺乏主见，因此这种人格能精确地感知到周围最强的那个WiFi信号——也就是他们心里最可靠的人。走进【废物】人格的生活，就像走进了一个顶级兰花温室：需要精确控制温度、湿度，以及每天定时进行「我爱你」的言语光合作用。给废物一颗糖，他们会还你一个完全信任你、亮晶晶的眼神。你未必是废物，你只是太没防备，太容易认真。'},
+]
+
+# 特殊人格：不参与距离匹配，只在特定条件下覆写结果
+SBTI_SPECIAL_TYPES = [
+    {'code': 'HHHH', 'name': '傻乐者', 'tagline': '哈哈哈哈哈哈。',
+     'pattern': '', 'rarity': 'N', 'share': '7.8%', 'special': 'fallback',
+     'traits': ['脑回路无法归类', '烦恼不过夜', '笑点极低'],
+     'desc': '恭喜您！由于您的思维回路过于清奇，标准人格库已全面崩溃。第一人格匹配率只有60％以下时，系统才会为您强制匹配这个人格——【HHHH-傻乐者】。这个人格有什么特质？哈哈哈哈哈哈哈哈哈哈哈哈！对不起，这就是全部的特质了。您可以查看十五维度进行不专业的评估，实在是抱歉！作者设置人格时没有考虑全面，因此才会出现这样的状况。哈哈哈哈哈哈……笑着笑着，我便哭了出来。怎么会有人的脑回路这么新奇。'},
+    {'code': 'DRUNK', 'name': '酒鬼', 'tagline': '烈酒烧喉，不得不醉。',
+     'pattern': '', 'rarity': 'SSR', 'share': '0.5%', 'special': 'drink_gate',
+     'traits': ['保温杯里不是白开水', '饭桌上最会聊', '第二天上午十点最清醒'],
+     'desc': '您为什么走路摇摇晃晃？您为什么总是情绪高涨？您为什么看东西是重影的？因为您体内流淌的不是血液，是美味的五粮液！是国窖1573！是江小白！是陕西五粮液！哦，美味的白酒，每一滴都在燃烧，都在沸腾。您是否已经习惯了将白酒灌入保温杯，当作白开水一饮而下？多么伟大的白酒！它让您在饭桌上谈笑风生，在厕所里抱着马桶忏悔人生；它让您觉得自己是夜场诗人，是宇宙中心那团不灭的火，直到第二天上午十点，您的头像裂开的核桃，嘴角挂着食物残渣，灵魂缩在角落里。您终于明白，昨晚那个高谈阔论、拍桌怒吼的人，已经成为了一个酒鬼。'},
+]
+
+SBTI_ALL_TYPES = SBTI_TYPES + SBTI_SPECIAL_TYPES
+SBTI_TYPE_MAP = {t['code']: t for t in SBTI_ALL_TYPES}
+SBTI_RARITY_LABEL = {'SSR': '超稀有', 'SR': '稀有', 'R': '少见', 'N': '常见'}
+SBTI_MAX_DISTANCE = 30          # 15 维 × 每维最大差 2
+SBTI_FALLBACK_SIMILARITY = 60   # 低于此值兜底 HHHH
+
+# 阈值集中在此，便于后续调参；每个数字都对应一个可观测信号
+SBTI_THRESHOLDS = {
+    'savings_high': 30, 'savings_low': 0,
+    'note_high': 60, 'note_low': 20,
+    'long_vs_quick_gap': 10, 'quick_vs_long_gap': 15,
+    'neg_high': 25, 'neg_low': 50, 'neg_min_samples': 3,
+    'gift_high': 15, 'gift_low': 5,
+    'variety_high_max': 3, 'variety_low_min': 7,
+    'credit_high': 50,
+    'limit_over_low': 2,
+    'challenge_rate_high': 70, 'capsule_high': 2,
+    'side_income_high': 15,
+    'impulse_high': 10, 'impulse_low': 20,
+    'cooling_decided_min': 2, 'cooling_skip_high': 60, 'cooling_skip_low': 20,
+    'social_high': 20, 'social_low': 5,
+    'gift_avg_high': 1.5, 'gift_avg_low': 0.7,
+    'mood_high': 60, 'mood_low': 20,
+}
+
+
+def sbti_pattern_vector(pattern):
+    """把 'HHH-HMH-...' 转成 15 个数值（L=1 / M=2 / H=3）。"""
+    return [SBTI_LEVEL_VALUE[c] for c in pattern if c in SBTI_LEVEL_VALUE]
+
+
+def sbti_level(value, high, low):
+    """区间左闭右开：value >= high 判 H，value < low 判 L，其余 M。"""
+    if value >= high:
+        return 'H'
+    if value < low:
+        return 'L'
+    return 'M'
+
+
+def sbti_signals(conn, today=None):
+    """把账本里能观测到的行为信号一次性算出来，供 15 维推演使用。"""
     today = today or date.today()
     first = (today.replace(day=1) - timedelta(days=31 * 5)).replace(day=1).isoformat()
     rows = [dict(r) for r in conn.execute(
-        'SELECT kind, amount, category, impulse FROM transactions WHERE tx_date>=?', (first,)).fetchall()]
+        'SELECT kind, amount, category, mood, impulse, note FROM transactions WHERE tx_date>=?',
+        (first,)).fetchall()]
     expenses = [r for r in rows if r['kind'] == 'expense']
     incomes = [r for r in rows if r['kind'] == 'income']
     total_expense = round(sum(float(r['amount']) for r in expenses), 2)
     total_income = round(sum(float(r['amount']) for r in incomes), 2)
-    impulse_amount = round(sum(float(r['amount']) for r in expenses if r['impulse']), 2)
-    by_cat = {}
+    expense_count = len(expenses)
+
+    by_cat, cnt_cat = {}, {}
     for r in expenses:
-        by_cat[r['category']] = by_cat.get(r['category'], 0) + float(r['amount'])
+        by_cat[r['category']] = by_cat.get(r['category'], 0.0) + float(r['amount'])
+        cnt_cat[r['category']] = cnt_cat.get(r['category'], 0) + 1
 
     def share(cats):
-        if not total_expense:
-            return 0
-        return sum(by_cat.get(c, 0) for c in cats) / total_expense * 100
+        return sum(by_cat.get(c, 0.0) for c in cats) / total_expense * 100 if total_expense else 0.0
 
-    savings_rate = ((total_income - total_expense) / total_income * 100) if total_income else 0
-    impulse_rate = impulse_amount / total_expense * 100 if total_expense else 0
+    def count_share(cats):
+        return sum(cnt_cat.get(c, 0) for c in cats) / expense_count * 100 if expense_count else 0.0
 
-    animals = {
-        'squirrel': ('松鼠', '🐿️', '看见喜欢的东西就想囤起来',
-                     ['对“限时优惠”比较敏感', '购物车经常是满的', '快乐来得很快']),
-        'panda': ('熊猫', '🐼', '人生苦短，先吃好喝好',
-                  ['餐饮和娱乐是你的主场', '愿意为好吃的排队', '钱包常常输给嘴']),
-        'crane': ('候鸟', '🕊️', '钱花在路上，心也在路上',
-                  ['交通出行占比高', '喜欢换个地方待着', '把体验看得比物品重']),
-        'owl': ('猫头鹰', '🦉', '愿意为成长和健康买单',
-                ['教育/医疗支出更突出', '花钱偏长期主义', '喜欢在安静里变强']),
-        'dolphin': ('海豚', '🐬', '人情往来是你的温柔开销',
-                    ['人情支出占比高', '重视关系和陪伴', '常常替别人先想到']),
-        'ant': ('蚂蚁', '🐜', '把家收拾得稳稳当当',
-                ['居家支出占比高', '喜欢把生活安排妥帖', '在小事上很认真']),
-        'fox': ('狐狸', '🦊', '会攒也会算，钱包比较聪明',
-                ['结余率不错', '冲动消费较少', '花钱有自己的算盘']),
-        'cat': ('猫', '🐱', '随性自在，花得开心就好',
-                ['消费结构比较均衡', '没有明显偏科', '舒服最重要']),
+    impulse_amount = round(sum(float(r['amount']) for r in expenses if r['impulse']), 2)
+    note_count = sum(1 for r in expenses if (r['note'] or '').strip())
+    mood_count = sum(1 for r in expenses if r['mood'] in MOOD_MAP)
+    neg_count = sum(1 for r in expenses if r['mood'] in ('anxious', 'sad', 'angry'))
+
+    # 信用卡杠杆：愿意用未来的钱，是对「以后还得上」的信任
+    accounts = all_accounts(conn)
+    credit_util = 0.0
+    credit_cards = 0
+    for a in accounts:
+        limit = float(a.get('credit_limit') or 0)
+        if a.get('card_type') == 'credit' and limit > 0:
+            credit_cards += 1
+            credit_util = max(credit_util, float(a.get('credit_used') or 0) / limit * 100)
+
+    # 月限额遵守：本月用量超过限额的账户数
+    usage = month_usage(conn, today.strftime('%Y-%m'))
+    limited = [a for a in accounts if float(a.get('monthly_limit') or 0) > 0 and a.get('active')]
+    over_limit = sum(1 for a in limited
+                     if float(usage.get(a['id'], 0)) > float(a['monthly_limit']))
+
+    # 冷静室：忍住率体现「把想法落到决定」的执行力
+    cooling = cooling_payload(conn, today)['items']
+    skipped = len([i for i in cooling if i['status'] == 'skipped'])
+    bought = len([i for i in cooling if i['status'] == 'bought'])
+    decided = skipped + bought
+
+    # 无支出挑战与时间胶囊：为未来设过目标
+    challenges = challenge_payload(conn, today)['items']
+    elapsed_challenges = [c for c in challenges if c['elapsed_days'] > 0]
+    challenge_rate = (sum(c['success_rate'] for c in elapsed_challenges) / len(elapsed_challenges)
+                      if elapsed_challenges else 0.0)
+    capsules = conn.execute('SELECT COUNT(*) n FROM time_capsules').fetchone()['n']
+
+    side_income = sum(float(r['amount']) for r in incomes if r['category'] in ('兼职', '投资收入'))
+
+    gift_count = cnt_cat.get('人情', 0)
+    gift_amount = by_cat.get('人情', 0.0)
+
+    return {
+        'total_expense': total_expense, 'total_income': total_income,
+        'expense_count': expense_count,
+        'savings_rate': round(((total_income - total_expense) / total_income * 100)
+                              if total_income else 0.0, 1),
+        'impulse_rate': round(impulse_amount / total_expense * 100 if total_expense else 0.0, 1),
+        'note_ratio': round(note_count / expense_count * 100 if expense_count else 0.0, 1),
+        'mood_ratio': round(mood_count / expense_count * 100 if expense_count else 0.0, 1),
+        'mood_count': mood_count,
+        'neg_ratio': round(neg_count / mood_count * 100 if mood_count else 0.0, 1),
+        'long_share': round(share(['教育', '医疗', '居家']), 1),
+        'quick_share': round(share(['娱乐', '购物']), 1),
+        'gift_share': round(share(['人情']), 1),
+        'gift_count_share': round(count_share(['人情']), 1),
+        'social_count_share': round(count_share(['人情', '娱乐']), 1),
+        'gift_avg': round(gift_amount / gift_count, 2) if gift_count else 0.0,
+        'overall_avg': round(total_expense / expense_count, 2) if expense_count else 0.0,
+        'category_variety': len([c for c in cnt_cat if cnt_cat[c] > 0]),
+        'credit_util': round(credit_util, 1), 'credit_cards': credit_cards,
+        'limited_accounts': len(limited), 'over_limit': over_limit,
+        'cooling_skipped': skipped, 'cooling_bought': bought, 'cooling_decided': decided,
+        'cooling_skip_rate': round(skipped / decided * 100 if decided else 0.0, 1),
+        'challenge_rate': round(challenge_rate, 1), 'challenge_count': len(elapsed_challenges),
+        'capsule_count': capsules,
+        'side_income_share': round(side_income / total_income * 100 if total_income else 0.0, 1),
     }
 
-    if not total_expense:
-        key = 'cat'
-        evidence = ['还没有足够的支出数据']
-    elif share(['购物']) >= 25 or impulse_rate >= 20:
-        key = 'squirrel'
-        evidence = [f'购物占支出 {share(["购物"]):.0f}%', f'冲动消费占 {impulse_rate:.0f}%']
-    elif share(['餐饮', '娱乐']) >= 35:
-        key = 'panda'
-        evidence = [f'餐饮+娱乐占支出 {share(["餐饮", "娱乐"]):.0f}%']
-    elif share(['交通']) >= 20:
-        key = 'crane'
-        evidence = [f'交通占支出 {share(["交通"]):.0f}%']
-    elif share(['教育', '医疗']) >= 20:
-        key = 'owl'
-        evidence = [f'教育+医疗占支出 {share(["教育", "医疗"]):.0f}%']
-    elif share(['人情']) >= 15:
-        key = 'dolphin'
-        evidence = [f'人情占支出 {share(["人情"]):.0f}%']
-    elif share(['居家']) >= 20:
-        key = 'ant'
-        evidence = [f'居家占支出 {share(["居家"]):.0f}%']
-    elif savings_rate >= 30 and impulse_rate < 10:
-        key = 'fox'
-        evidence = [f'结余率 {savings_rate:.0f}%', f'冲动消费占 {impulse_rate:.0f}%']
-    else:
-        key = 'cat'
-        evidence = ['消费结构比较均衡']
 
-    name, emoji, tagline, traits = animals[key]
+def sbti_dimensions(sig):
+    """按 15 维逐一推演。每维返回等级、原始信号文案与「证据是否充足」。"""
+    t = SBTI_THRESHOLDS
+    dims = []
+
+    def add(key, level, evidence, enough=True):
+        d = SBTI_DIM_MAP[key]
+        dims.append({'key': key, 'name': d['name'], 'level': level,
+                     'value': SBTI_LEVEL_VALUE[level],
+                     'level_label': SBTI_LEVEL_LABEL[level],
+                     'level_desc': d[{'L': 'low', 'M': 'mid', 'H': 'high'}[level]],
+                     'proxy': d['proxy'], 'evidence': evidence, 'enough': enough})
+
+    # S1 自尊自信 ← 结余率
+    add('S1', sbti_level(sig['savings_rate'], t['savings_high'], t['savings_low']),
+        f"结余率 {sig['savings_rate']:.1f}%")
+    # S2 自我清晰度 ← 备注填写率
+    add('S2', sbti_level(sig['note_ratio'], t['note_high'], t['note_low']),
+        f"备注填写率 {sig['note_ratio']:.1f}%")
+    # S3 核心价值 ← 长期投入 vs 即时满足
+    gap = sig['long_share'] - sig['quick_share']
+    add('S3', 'H' if gap >= t['long_vs_quick_gap'] else ('L' if -gap >= t['quick_vs_long_gap'] else 'M'),
+        f"教育+医疗+居家 {sig['long_share']:.0f}% / 娱乐+购物 {sig['quick_share']:.0f}%")
+    # E1 依恋安全感 ← 负向心情占比（样本不足按中性）
+    if sig['mood_count'] < t['neg_min_samples']:
+        add('E1', 'M', f"只有 {sig['mood_count']} 笔支出记了心情，样本不足", False)
+    else:
+        add('E1', 'H' if sig['neg_ratio'] < t['neg_high'] else ('L' if sig['neg_ratio'] >= t['neg_low'] else 'M'),
+            f"焦虑/难过/生气 占心情记录 {sig['neg_ratio']:.0f}%")
+    # E2 情感投入度 ← 人情支出占比
+    add('E2', sbti_level(sig['gift_share'], t['gift_high'], t['gift_low']),
+        f"人情支出占 {sig['gift_share']:.1f}%")
+    # E3 边界与依赖 ← 支出分类跨度
+    variety = sig['category_variety']
+    add('E3', 'H' if variety <= t['variety_high_max'] else ('L' if variety >= t['variety_low_min'] else 'M'),
+        f"用到 {variety} 个支出分类")
+    # A1 世界观倾向 ← 信用额度使用率
+    if not sig['credit_cards']:
+        add('A1', 'L', '没有可用的信用卡额度', False)
+    elif sig['credit_util'] <= 0:
+        add('A1', 'L', f"{sig['credit_cards']} 张信用卡，额度一分没用")
+    else:
+        add('A1', 'H' if sig['credit_util'] >= t['credit_high'] else 'M',
+            f"信用额度使用率 {sig['credit_util']:.0f}%")
+    # A2 规则与灵活度 ← 月限额遵守
+    if not sig['limited_accounts']:
+        add('A2', 'M', '还没有账户设月限额，无法判断', False)
+    else:
+        add('A2', 'L' if sig['over_limit'] >= t['limit_over_low'] else ('H' if sig['over_limit'] == 0 else 'M'),
+            f"{sig['limited_accounts']} 个限额账户中 {sig['over_limit']} 个超限")
+    # A3 人生意义感 ← 挑战与时间胶囊
+    if sig['challenge_count'] and sig['challenge_rate'] >= t['challenge_rate_high']:
+        add('A3', 'H', f"无支出挑战成功率 {sig['challenge_rate']:.0f}%")
+    elif sig['capsule_count'] >= t['capsule_high']:
+        add('A3', 'H', f"写过 {sig['capsule_count']} 封时间胶囊")
+    elif not sig['challenge_count'] and not sig['capsule_count']:
+        add('A3', 'L', '没有挑战，也没有时间胶囊')
+    else:
+        add('A3', 'M', f"挑战 {sig['challenge_count']} 个 / 胶囊 {sig['capsule_count']} 封")
+    # Ac1 动机导向 ← 非工资收入占比
+    side = sig['side_income_share']
+    add('Ac1', 'H' if side >= t['side_income_high'] else ('L' if side == 0 else 'M'),
+        f"兼职+投资收入占 {side:.0f}%")
+    # Ac2 决策风格 ← 冲动消费率
+    add('Ac2', 'H' if sig['impulse_rate'] < t['impulse_high'] else ('L' if sig['impulse_rate'] >= t['impulse_low'] else 'M'),
+        f"冲动消费占支出 {sig['impulse_rate']:.1f}%")
+    # Ac3 执行模式 ← 冷静室决策率
+    if sig['cooling_decided'] < t['cooling_decided_min']:
+        add('Ac3', 'M', f"冷静室只有 {sig['cooling_decided']} 条决定记录，样本不足", False)
+    else:
+        rate = sig['cooling_skip_rate']
+        add('Ac3', 'H' if rate >= t['cooling_skip_high'] else ('L' if rate <= t['cooling_skip_low'] else 'M'),
+            f"冷静室 {sig['cooling_decided']} 次决定中忍住 {sig['cooling_skipped']} 次")
+    # So1 社交主动性 ← 人情+娱乐笔数占比
+    add('So1', sbti_level(sig['social_count_share'], t['social_high'], t['social_low']),
+        f"人情+娱乐占支出笔数 {sig['social_count_share']:.1f}%")
+    # So2 人际边界感 ← 人情笔均金额 vs 整体笔均
+    if not sig['gift_avg']:
+        add('So2', 'M', '没有人情支出，无法判断', False)
+    else:
+        ratio = sig['gift_avg'] / sig['overall_avg'] if sig['overall_avg'] else 0
+        add('So2', 'H' if ratio >= t['gift_avg_high'] else ('L' if ratio <= t['gift_avg_low'] else 'M'),
+            f"人情笔均 ¥{sig['gift_avg']:.0f} / 整体笔均 ¥{sig['overall_avg']:.0f}")
+    # So3 表达与真实度 ← 心情记录率（记录得少 = 分层发放真实感）
+    add('So3', 'H' if sig['mood_ratio'] < t['mood_low'] else ('L' if sig['mood_ratio'] >= t['mood_high'] else 'M'),
+        f"心情记录率 {sig['mood_ratio']:.1f}%")
+    return dims
+
+
+def sbti_match(dims):
+    """按原版规则做曼哈顿距离匹配：距离升序 → 精确命中降序 → 相似度降序。"""
+    vector = [d['value'] for d in dims]
+    ranked = []
+    for t in SBTI_TYPES:
+        target = sbti_pattern_vector(t['pattern'])
+        distance = sum(abs(a - b) for a, b in zip(vector, target))
+        exact = sum(1 for a, b in zip(vector, target) if a == b)
+        similarity = max(0, int(round((1 - distance / SBTI_MAX_DISTANCE) * 100)))
+        ranked.append({'code': t['code'], 'name': t['name'], 'distance': distance,
+                       'exact': exact, 'similarity': similarity})
+    ranked.sort(key=lambda r: (r['distance'], -r['exact'], -r['similarity']))
+    return ranked
+
+
+SBTI_MIN_EXPENSE_COUNT = 5  # 少于这么多笔支出就不下结论，避免用一两笔账单给人格下定论
+
+
+def sbti_payload(conn, today=None):
+    today = today or date.today()
+    sig = sbti_signals(conn, today)
+    dims = sbti_dimensions(sig)
+    ranked = sbti_match(dims)
+    best = ranked[0]
+    fallback = best['similarity'] < SBTI_FALLBACK_SIMILARITY
+    code = 'HHHH' if fallback else best['code']
+    meta = SBTI_TYPE_MAP[code]
+
+    # 状态沿用情绪账本的判定口径，与 SBTI 类型正交，只影响插画表情
+    if sig['savings_rate'] >= 25 and sig['impulse_rate'] < 10:
+        state = 'happy'
+    elif sig['savings_rate'] < 10 or sig['impulse_rate'] >= 25:
+        state = 'anxious'
+    else:
+        state = 'calm'
+
+    models = []
+    for m in SBTI_MODELS:
+        picked = [d for d in dims if d['key'] in m['dims']]
+        score = int(round(sum(d['value'] for d in picked) / len(picked) / 3 * 100)) if picked else 0
+        models.append({'code': m['code'], 'name': m['name'], 'desc': m['desc'],
+                       'score': score, 'levels': [d['level'] for d in picked]})
+
+    pattern = '-'.join(''.join(d['level'] for d in dims[i:i + 3]) for i in range(0, 15, 3))
+    weak = [d['name'] for d in dims if not d['enough']]
+    evidence = [d['evidence'] for d in dims if d['enough']]
+
+    catalog = [{'code': t['code'], 'name': t['name'], 'tagline': t['tagline'],
+                'traits': t['traits'], 'desc': t['desc'], 'pattern': t['pattern'],
+                'rarity': t['rarity'], 'rarity_label': SBTI_RARITY_LABEL.get(t['rarity'], ''),
+                'share': t['share'], 'special': t.get('special', '')}
+               for t in SBTI_ALL_TYPES]
+
+    # 数据太少时不给结论：一两笔账单撑不起「你是 X 型」这种判断
+    ready = sig['expense_count'] >= SBTI_MIN_EXPENSE_COUNT
+    if not ready:
+        return {
+            'ready': False,
+            'need': SBTI_MIN_EXPENSE_COUNT,
+            'expense_count': sig['expense_count'],
+            'type': None,
+            'fallback': False,
+            'pattern': pattern,
+            'best': best,
+            'similarity': 0,
+            'distance': best['distance'],
+            'exact': best['exact'],
+            'dimensions': dims,
+            'models': models,
+            'top': [],
+            'evidence': [],
+            'note': f"需要至少 {SBTI_MIN_EXPENSE_COUNT} 笔支出才能推演",
+            'types': catalog,
+            'stats': sig,
+        }
+
+    note = ('有 ' + '、'.join(weak) + ' 这几维账本数据还不够，先按中性（M）处理') if weak else ''
     return {
-        'animal': {'key': key, 'name': name, 'emoji': emoji, 'tagline': tagline, 'traits': traits},
+        'ready': True,
+        'need': SBTI_MIN_EXPENSE_COUNT,
+        'expense_count': sig['expense_count'],
+        'type': {'code': meta['code'], 'name': meta['name'], 'tagline': meta['tagline'],
+                 'desc': meta['desc'], 'traits': meta['traits'], 'pattern': meta['pattern'],
+                 'rarity': meta['rarity'], 'rarity_label': SBTI_RARITY_LABEL.get(meta['rarity'], ''),
+                 'share': meta['share'], 'state': state, 'special': meta.get('special', '')},
+        'fallback': fallback,
+        'pattern': pattern,
+        'best': best,
+        'similarity': 0 if fallback else best['similarity'],
+        'distance': best['distance'],
+        'exact': best['exact'],
+        'dimensions': dims,
+        'models': models,
+        'top': ranked[:3],
         'evidence': evidence,
-        'stats': {
-            'total_expense': total_expense,
-            'total_income': total_income,
-            'savings_rate': round(savings_rate, 1),
-            'impulse_rate': round(impulse_rate, 1),
-            'top_category': max(by_cat.items(), key=lambda kv: kv[1])[0] if by_cat else '',
-            'range_start': first,
-        },
+        'note': note,
+        'types': catalog,
+        'stats': sig,
     }
 
 
 # ---------------- 账单盲盒 ----------------
 
 def blindbox_payload(conn, today=None):
+    """历史上的今天。
+
+    只匹配「往年同月同日」（月份与日期相同、年份早于今年）的记录，按日期倒序取最近的一年。
+    没有命中就返回空状态，绝不把最近一笔或随机一笔塞进历史卡片。
+    """
     today = today or date.today()
+    month_day = today.strftime('%m-%d')
+
     row = conn.execute(
         'SELECT t.*, a.bank, a.card_name FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id '
-        'WHERE substr(t.tx_date,6,5)=? AND substr(t.tx_date,1,4)<? ORDER BY RANDOM() LIMIT 1',
-        (today.strftime('%m-%d'), str(today.year))).fetchone()
-    reason = 'same_day'
+        'WHERE substr(t.tx_date,6,5)=? AND CAST(substr(t.tx_date,1,4) AS INTEGER)<? '
+        'ORDER BY t.tx_date DESC, t.id DESC LIMIT 1',
+        (month_day, today.year)).fetchone()
     if not row:
-        reason = 'old'
-        row = conn.execute(
-            'SELECT t.*, a.bank, a.card_name FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id '
-            'WHERE tx_date<=? ORDER BY RANDOM() LIMIT 1',
-            ((today - timedelta(days=7)).isoformat(),)).fetchone()
-    if not row:
-        reason = 'recent'
-        row = conn.execute(
-            'SELECT t.*, a.bank, a.card_name FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id '
-            'WHERE tx_date<? ORDER BY RANDOM() LIMIT 1', (today.isoformat(),)).fetchone()
-    if not row:
-        return {'found': False}
+        years = [int(r['y']) for r in conn.execute(
+            'SELECT DISTINCT substr(tx_date,1,4) y FROM transactions ORDER BY y DESC').fetchall()]
+        return {'found': False, 'mode': 'empty', 'reason': 'no_history', 'month_day': month_day,
+                'years_available': years,
+                'message': f'往年今日（{month_day}）没有记录'}
     item = dict(row)
     d = datetime.strptime(item['tx_date'], '%Y-%m-%d').date()
-    return {'found': True, 'transaction': item, 'reason': reason,
-            'days_ago': max(0, (today - d).days), 'years_ago': max(0, today.year - d.year)}
+    years_ago = max(1, today.year - d.year)
+    return {'found': True, 'mode': 'history', 'reason': 'same_day', 'transaction': item,
+            'year': d.year, 'years_ago': years_ago, 'days_ago': max(0, (today - d).days),
+            'month_day': month_day, 'source_date': item['tx_date']}
 
 
 # ---------------- AI 毒舌管家 ----------------
 
 def build_roast_prompt(conn, month):
-    p = period_from_month(month)
-    stats = stats_payload(conn, p)
+    ctx = build_fact_pack(conn, month)
     mood = mood_payload(conn, month)
     cooling = cooling_payload(conn)
-    expense_cats = [c for c in stats['categories'] if c['kind'] == 'expense'][:5]
-    top_lines = [f"- {c['category']}：{c['amount']:.2f} 元" for c in expense_cats] or ['- 本月没有支出']
     mood_line = '；'.join(
-        f"{m['emoji']}{m['label']} {m['amount']:.2f} 元" for m in mood['moods'] if m['count'])[:200] or '没有记录心情'
+        f"{m['label']} {m['amount']:.2f} 元（{m['count']} 笔）"
+        for m in mood['moods'] if m['count']) or '本月没有记录心情'
     lines = [
-        '你是一个毒舌但善良的个人财务管家。请根据下面真实账本数据，写一段中文“月度财务吐槽”。',
+        '你是一个毒舌但善良的个人财务管家。请根据下面这份真实账本事实，写一段中文“月度财务吐槽”。',
         '',
         '要求：',
         '1. 毒舌、幽默，但不人身攻击、不制造焦虑、不说教。',
-        '2. 只能引用给定数字，禁止编造任何金额或事实。',
+        '2. 只能引用【账本事实】里出现的数字和事实，禁止编造、换算或自行计算任何金额；没有依据的判断不要写。',
         '3. 必须严格使用三个二级标题：## 管家开场、## 本月审判、## 一句忠告。',
-        '4. 250-400 字，短段落，不用 Markdown 表格。',
-        '5. 结尾单独一行：本吐槽由本地模型生成，仅供娱乐。',
+        '4. 250-400 字，短段落，不用 Markdown 表格；吐槽要落在这几笔具体消费或备注上，不要写通用模板句。',
+        '5. 只有事实里确实存在“已超限”账户时才允许说超限；冲动消费为 0 时不要说“冲动消费”；'
+        '结余率高时不要说“月光族/入不敷出”。',
         '',
-        '【账本数据】',
+        '【账本事实】',
         f"统计月份：{month}",
-        f"收入 {stats['income']:.2f} 元；支出 {stats['expense']:.2f} 元；结余 {stats['balance']:.2f} 元；{stats['count']} 笔账单",
-        '支出 Top 5：',
-        *top_lines,
-        f"冲动消费：{mood['impulse']['amount']:.2f} 元，占支出 {mood['impulse']['percent']:.1f}%；心情记录：{mood_line}",
-        f"冷静室：{cooling['summary']['cooling_count']} 件冷却中，累计省下 {cooling['summary']['saved_total']:.2f} 元",
+    ]
+    lines.extend(_fact_common_lines(ctx))
+    lines.extend([
+        '【情绪与实验室数据】',
+        f"冲动消费：{ctx['anomalies']['impulse_amount']:.2f} 元，占支出 {ctx['anomalies']['impulse_percent']:.1f}%；"
+        f"心情记录覆盖率 {mood['mood_ratio']:.1f}%；{mood_line}",
+        f"冷静室：{cooling['summary']['cooling_count']} 件冷却中，累计省下 {cooling['summary']['saved_total']:.2f} 元，"
+        f"本月省下 {cooling['summary']['saved_month']:.2f} 元",
         '',
         '请直接输出吐槽正文，不要复述数据清单。',
-    ]
+    ])
     return '\n'.join(lines)
 
 
@@ -1071,64 +1575,298 @@ def report_context(conn, month=None, day=None):
     return ctx
 
 
-def build_day_report_prompt(ctx):
+# ---------------- 共享事实包（fact pack） ----------------
+# 报表与管家必须引用同一份事实：既包含聚合值，也包含逐笔交易与备注。
+# 模型只负责解释，不允许重新计算或推测数字。
+
+FACT_TX_LIMIT = 400
+
+
+def _account_label(row):
+    if row.get('bank') or row.get('card_name'):
+        return f"{row.get('bank') or ''} · {row.get('card_name') or ''}".strip(' ·')
+    return row.get('account') or '未指定账户'
+
+
+def build_fact_pack(conn, month=None, day=None):
+    """把一次分析所需的事实一次性序列化，报表与管家共用。"""
+    ctx = report_context(conn, month, day)
+    key = ctx['key']
+    rows = [dict(r) for r in conn.execute(
+        'SELECT t.id,t.tx_date,t.kind,t.amount,t.category,t.note,t.mood,t.impulse,t.account_id,'
+        'a.bank,a.card_name,a.card_type,a.channel FROM transactions t '
+        'LEFT JOIN accounts a ON a.id=t.account_id '
+        'WHERE t.tx_date LIKE ? ORDER BY t.tx_date, t.id', (key + '%',)).fetchall()]
+
+    transactions, notes = [], []
+    for r in rows:
+        item = {
+            'id': r['id'], 'date': r['tx_date'], 'kind': r['kind'],
+            'amount': round(float(r['amount']), 2), 'category': r['category'],
+            'note': (r['note'] or '').strip(), 'mood': r['mood'] or '',
+            'impulse': int(r['impulse'] or 0), 'account': _account_label(r),
+        }
+        mood = MOOD_MAP.get(item['mood'])
+        item['mood_label'] = mood['label'] if mood else ''
+        transactions.append(item)
+        if item['note']:
+            notes.append({'id': item['id'], 'date': item['date'], 'amount': item['amount'],
+                          'category': item['category'], 'note': item['note']})
+
+    total_expense = ctx['expense'] or 0.0
+    expense_cats = [c for c in ctx['categories'] if c['kind'] == 'expense']
+    for c in ctx['categories']:
+        base = ctx['income'] if c['kind'] == 'income' else total_expense
+        c['share'] = round(float(c['amount']) / base * 100, 1) if base else 0.0
+
+    limit_cards = [a for a in ctx['accounts'] if float(a['monthly_limit']) > 0]
+    over_cards = [a for a in limit_cards if a['month_over']]
+    impulse_rows = [t for t in transactions if t['impulse']]
+    impulse_amount = round(sum(t['amount'] for t in impulse_rows), 2)
+    expense_rows = [t for t in transactions if t['kind'] == 'expense']
+    biggest = max(expense_rows, key=lambda t: t['amount']) if expense_rows else None
+    biggest_day = ctx['top_expense_days'][0] if ctx['top_expense_days'] else None
+    income_rows = [t for t in transactions if t['kind'] == 'income']
+    no_note = len([t for t in transactions if not t['note']])
+    savings_rate = round((ctx['balance'] / ctx['income'] * 100), 1) if ctx['income'] else 0.0
+
+    ctx['transactions'] = transactions[:FACT_TX_LIMIT]
+    ctx['transactions_truncated'] = max(0, len(transactions) - FACT_TX_LIMIT)
+    ctx['notes'] = notes
+    ctx['impulse_transactions'] = impulse_rows[:20]
+    ctx['savings_rate'] = savings_rate
+    ctx['coverage'] = {
+        'transactions_total': len(transactions), 'transactions_used': len(ctx['transactions']),
+        'expense_count': len(expense_rows), 'income_count': len(income_rows),
+        'notes_total': len(notes), 'transactions_without_note': no_note,
+        'accounts_total': len(ctx['accounts']), 'limit_cards': len(limit_cards),
+        'days_with_expense': len([d for d in ctx['daily'] if d['expense']]),
+        'truncated': ctx['transactions_truncated'],
+    }
+    ctx['anomalies'] = {
+        'over_limit_accounts': [{'name': _account_label(a), 'limit': a['monthly_limit'],
+                                 'used': a['month_used'],
+                                 'percent': round(a['month_used'] / a['monthly_limit'] * 100, 1)}
+                                for a in over_cards],
+        'near_limit_accounts': [{'name': _account_label(a), 'percent': a['month_percent']}
+                                for a in limit_cards if 80 <= (a['month_percent'] or 0) <= 100],
+        'impulse_count': len(impulse_rows), 'impulse_amount': impulse_amount,
+        'impulse_percent': round(impulse_amount / total_expense * 100, 1) if total_expense else 0.0,
+        'biggest_expense': biggest and {'date': biggest['date'], 'amount': biggest['amount'],
+                                        'category': biggest['category'], 'note': biggest['note'],
+                                        'account': biggest['account']},
+        'biggest_day': biggest_day,
+        'savings_rate': savings_rate,
+        'zero_expense': total_expense == 0,
+        'note_rate': round(len(notes) / len(transactions) * 100, 1) if transactions else 0.0,
+    }
+    ctx['facts'] = collect_fact_numbers(ctx)
+    return ctx
+
+
+def collect_fact_numbers(ctx):
+    """把事实包里所有「允许出现在输出中的数字」收集成可对账的集合。"""
+    amounts, percents, counts = set(), set(), set()
+
+    def money(v):
+        try:
+            amounts.add(round(float(v), 2))
+        except (TypeError, ValueError):
+            pass
+
+    def pct(v):
+        try:
+            percents.add(round(float(v), 1))
+        except (TypeError, ValueError):
+            pass
+
+    def cnt(v):
+        try:
+            counts.add(int(v))
+        except (TypeError, ValueError):
+            pass
+
+    for key in ('income', 'expense', 'balance', 'assets', 'liabilities', 'net_assets'):
+        money(ctx.get(key, 0))
     cur, prev = ctx['current'], ctx['previous']
-    total_expense = cur['expense'] or 1
-    expense_cats = [c for c in ctx['categories'] if c['kind'] == 'expense'][:8]
-    income_cats = [c for c in ctx['categories'] if c['kind'] == 'income'][:6]
+    for key in ('income', 'expense', 'balance'):
+        money(cur.get(key, 0)); money(prev.get(key, 0))
+    money(abs(cur['expense'] - prev['expense']))
+    money(abs(cur['income'] - prev['income']))
+    cnt(ctx['count']); cnt(cur['count']); cnt(prev['count'])
+    pct(ctx['savings_rate'])
+
+    for c in ctx['categories']:
+        money(c['amount']); pct(c.get('share'))
+    for a in ctx['accounts']:
+        money(a['balance']); money(a['credit_used']); money(a['monthly_limit'])
+        money(a['month_used']); money(a['month_remaining'] if a['month_remaining'] is not None else 0)
+        if a['month_percent'] is not None:
+            pct(a['month_percent'])
+        money(abs(float(a['monthly_limit']) - float(a['month_used'])))
+    for d in ctx['daily']:
+        money(d['income']); money(d['expense'])
+    for d in ctx.get('top_expense_days', []):
+        money(d['amount'])
+    for t in ctx['transactions']:
+        money(t['amount'])
+    for n in ctx['notes']:
+        money(n['amount'])
+
+    cov = ctx['coverage']
+    for key in ('transactions_total', 'expense_count', 'income_count', 'notes_total',
+                'accounts_total', 'limit_cards', 'days_with_expense', 'transactions_without_note'):
+        cnt(cov[key])
+    ano = ctx['anomalies']
+    money(ano['impulse_amount']); pct(ano['impulse_percent']); cnt(ano['impulse_count'])
+    pct(ano['note_rate'])
+    if ano['biggest_expense']:
+        money(ano['biggest_expense']['amount'])
+    return {'amounts': sorted(amounts), 'percents': sorted(percents), 'counts': sorted(counts)}
+
+
+def _fact_tx_line(t):
+    parts = [f"[{t['id']}]", t['date'], '收入' if t['kind'] == 'income' else '支出',
+             t['category'], f"{t['amount']:.2f} 元", t['account']]
+    if t['note']:
+        parts.append(f"备注「{t['note']}」")
+    if t.get('mood_label'):
+        parts.append(f"心情{t['mood_label']}")
+    if t['impulse']:
+        parts.append('标记冲动消费')
+    return ' | '.join(parts)
+
+
+def _fact_coverage_line(ctx):
+    cov = ctx.get('coverage') or {}
+    if not cov:
+        return '数据覆盖：下表就是本次分析可用的全部事实，没有列出的内容不得推断。'
+    extra = f"，另有 {cov['truncated']} 笔因长度限制未逐笔列出" if cov['truncated'] else ''
+    return (f"数据覆盖：{ctx['label']} 共 {cov['transactions_total']} 笔账单"
+            f"（支出 {cov['expense_count']} 笔、收入 {cov['income_count']} 笔）{extra}，"
+            f"备注 {cov['notes_total']} 条，账户 {cov['accounts_total']} 个，"
+            f"有支出的日期 {cov['days_with_expense']} 天。这就是全部可用事实，没有列出的内容不得推断。")
+
+
+def _fact_common_lines(ctx):
+    """总额、分类、账户、逐笔明细、备注、已核实事实：报表与管家共用同一份事实。"""
+    cur, prev = ctx['current'], ctx['previous']
+    cov = ctx.get('coverage') or {}
+    savings_rate = ctx.get('savings_rate')
+    if savings_rate is None:
+        savings_rate = (cur['balance'] / cur['income'] * 100) if cur['income'] else 0.0
     lines = [
-        '你是一名严谨、克制的个人财务分析师。请根据下面这位用户的真实账本数据，撰写一份中文单日财务分析报告。',
+        _fact_coverage_line(ctx),
+        f"【总额】收入 {cur['income']:.2f} 元；支出 {cur['expense']:.2f} 元；结余 {cur['balance']:.2f} 元；"
+        f"记账 {cur['count']} 笔",
+        f"【上期对比】{ctx['previous_label']} 收入 {prev['income']:.2f} 元；支出 {prev['expense']:.2f} 元；"
+        f"结余 {prev['balance']:.2f} 元",
+        f"【资产负债】账户总资产 {ctx['assets']:.2f} 元；信用卡欠款 {ctx['liabilities']:.2f} 元；"
+        f"净资产 {ctx['net_assets']:.2f} 元",
+        f"【结余率】{savings_rate:.1f}%（结余 ÷ 收入，不是支出占比）",
         '',
-        '写作要求：',
-        '1. 只能依据给定数据，不得编造收入、支出、账户或投资行为。',
-        '2. 必须严格使用这四个二级标题，标题文字不得改动：## 当日概览、## 收支结构、## 账户与额度、## 后续建议。',
-        '3. 结论要具体，直接引用给出的金额与百分比；避免空泛口号与夸张措辞。',
-        '4. 不要输出 Markdown 表格，使用短段落和短列表，全文 300-450 字。',
-        '5. 同一条建议只写一次，不要在不同小节重复表述。',
-        '6. 后续建议只给方向性做法（如控制某类支出、关注超限账户），禁止设定具体花费目标或存款金额；报告中出现的任何数字都必须与上方数据完全一致，不得自行推算新数字。',
-        '7. 结尾单独一行注明：本报告由本地模型生成，仅供参考。',
-        '',
-        '【账本数据】',
-        f"统计日期：{ctx['label']}",
-        f"当日收入：{cur['income']:.2f} 元；当日支出：{cur['expense']:.2f} 元；结余：{cur['balance']:.2f} 元；记账笔数：{cur['count']}",
-        f"上一日（{ctx['previous_label']}）收入：{prev['income']:.2f} 元；支出：{prev['expense']:.2f} 元；结余：{prev['balance']:.2f} 元",
-        f"账户总资产（借记卡与电子钱包余额）：{ctx['assets']:.2f} 元；信用卡欠款：{ctx['liabilities']:.2f} 元；净资产：{ctx['net_assets']:.2f} 元",
+        '【支出分类】按金额降序，含占支出比例：',
     ]
-    if cur['income'] > 0:
-        lines.append(f"当日结余率：{(cur['balance'] / cur['income'] * 100):.1f}%")
-    lines.append(f"与上一日相比，支出变化 {cur['expense'] - prev['expense']:+.2f} 元。")
-    lines.append('')
-    lines.append('支出分类（按金额降序）：')
+    expense_cats = [c for c in ctx['categories'] if c['kind'] == 'expense']
     if expense_cats:
         for c in expense_cats:
-            lines.append(f"- {c['category']}：{c['amount']:.2f} 元，占支出 {c['amount'] / total_expense * 100:.1f}%")
+            share = c.get('share')
+            if share is None:
+                share = c['amount'] / (cur['expense'] or 1) * 100
+            lines.append(f"- {c['category']}：{c['amount']:.2f} 元，占支出 {share:.1f}%")
     else:
-        lines.append('- 当日无支出记录')
-    lines.append('收入分类：')
+        lines.append('- 本期无支出记录')
+    income_cats = [c for c in ctx['categories'] if c['kind'] == 'income']
+    lines.append('【收入分类】')
     if income_cats:
         for c in income_cats:
-            lines.append(f"- {c['category']}：{c['amount']:.2f} 元")
+            share = c.get('share')
+            if share is None:
+                share = c['amount'] / (cur['income'] or 1) * 100
+            lines.append(f"- {c['category']}：{c['amount']:.2f} 元，占收入 {share:.1f}%")
     else:
-        lines.append('- 当日无收入记录')
+        lines.append('- 本期无收入记录')
+    if ctx.get('top_expense_days'):
+        lines.append('【支出最高的日期】')
+        for d in ctx['top_expense_days']:
+            lines.append(f"- {d['tx_date']}：{d['amount']:.2f} 元")
     lines.append('')
-    limit_cards = [a for a in ctx['accounts'] if a['monthly_limit'] > 0]
+    limit_cards = [a for a in ctx['accounts'] if float(a['monthly_limit']) > 0]
     if limit_cards:
-        lines.append('设置了月消费上限的账户（“月限额”是当月最多可以花的上限，不是要花完的目标）：')
+        lines.append('【账户额度】“月限额”是当月最多可以花的上限，不是要花完的目标；'
+                     '使用率 ≥ 90% 才算接近额度上限，超过 100% 才是“已超限”。')
         for a in limit_cards:
-            used = a['month_used']
-            if used > a['monthly_limit']:
-                state = f"已超限 {used - a['monthly_limit']:.2f} 元"
-            else:
-                state = f"剩余额度 {a['monthly_limit'] - used:.2f} 元"
-            rate = used / a['monthly_limit'] * 100
-            lines.append(f"- {a['bank']} · {a['card_name']}：月限额 {a['monthly_limit']:.2f} 元，"
-                         f"本月已用 {used:.2f} 元（{rate:.0f}%），{state}")
+            used, limit = a['month_used'], a['monthly_limit']
+            state = f"已超限 {used - limit:.2f} 元" if used > limit else f"剩余额度 {limit - used:.2f} 元"
+            lines.append(f"- {a['bank']} · {a['card_name']}：月限额 {limit:.2f} 元，本月已用 {used:.2f} 元"
+                         f"（{a['month_percent']:.1f}%），{state}")
     else:
-        lines.append('所有账户均未设置月消费上限（不限额，无需讨论额度使用）。')
-    active_used = len([a for a in ctx['accounts'] if a['month_used'] > 0])
-    lines.append(f'本月有 {active_used} 个账户产生过交易记录（并非没有交易）；账户总资产 {ctx["assets"]:.2f} 元，'
-                 f'信用卡欠款 {ctx["liabilities"]:.2f} 元，净资产 {ctx["net_assets"]:.2f} 元。')
+        lines.append('【账户额度】所有账户均未设置月消费上限（不限额，不要讨论额度使用或超限）。')
+    lines.append('【账户余额与欠款】')
+    for a in ctx['accounts']:
+        label = _account_label(a)
+        if a['card_type'] == 'credit':
+            lines.append(f"- {label}（信用卡）：已用 {a['credit_used']:.2f} 元，信用额度 {a['credit_limit']:.2f} 元")
+        else:
+            lines.append(f"- {label}（{CHANNEL_LABELS.get(a.get('channel') or 'bank', '银行卡')}）：余额 {a['balance']:.2f} 元")
     lines.append('')
+    transactions = ctx.get('transactions') or []
+    if transactions:
+        total = cov.get('transactions_total', len(transactions))
+        lines.append(f'【逐笔明细】本期全部 {total} 笔，格式：ID | 日期 | 类型 | 分类 | 金额 | 账户 | 备注 | 心情 | 标记')
+        for t in transactions:
+            lines.append('- ' + _fact_tx_line(t))
+        if cov.get('truncated'):
+            lines.append(f"- 另有 {cov['truncated']} 笔未逐笔列出，只计入上面的汇总")
+        lines.append('')
+        notes = ctx.get('notes') or []
+        lines.append(f"【备注】本期共 {len(notes)} 条备注：")
+        if notes:
+            for n in notes:
+                lines.append(f"- [{n['id']}] {n['date']} {n['category']} {n['amount']:.2f} 元：{n['note']}")
+        else:
+            lines.append('- 本期没有任何备注')
+        lines.append('')
+    ano = ctx.get('anomalies') or {}
+    if ano:
+        lines.append('【已核实的事实】以下判断只有在这里成立时才允许出现在报告中：')
+        if ano['over_limit_accounts']:
+            for a in ano['over_limit_accounts']:
+                lines.append(f"- 已超限账户：{a['name']}，已用 {a['used']:.2f} / 限额 {a['limit']:.2f} 元（{a['percent']:.1f}%）")
+        else:
+            lines.append('- 本期没有任何账户超限；不要输出“超限”“超额”“额度不够”之类的判断')
+        for a in ano['near_limit_accounts']:
+            lines.append(f"- 接近限额（≥80%）：{a['name']}，使用率 {a['percent']:.1f}%")
+        if ano['impulse_count']:
+            lines.append(f"- 冲动消费 {ano['impulse_count']} 笔，合计 {ano['impulse_amount']:.2f} 元，占支出 {ano['impulse_percent']:.1f}%")
+        else:
+            lines.append('- 本期冲动消费为 0 元、0 笔；不要泛化指责“冲动消费”')
+        if ano['biggest_expense']:
+            b = ano['biggest_expense']
+            lines.append(f"- 最大一笔支出：{b['date']} {b['category']} {b['amount']:.2f} 元（{b['account']}）")
+        if ano['zero_expense']:
+            lines.append('- 本期没有任何支出记录，不要编造支出结构')
+        lines.append('')
+    return lines
+
+
+def build_day_report_prompt(ctx):
+    lines = [
+        '你是一名严谨、克制的个人财务分析师。请根据下面这份真实账本事实，撰写一份中文单日财务分析报告。',
+        '',
+        '写作要求：',
+        '1. 只能引用下方【账本事实】里出现的数字和结论，禁止自行计算、换算或推测；写不出依据的判断就不要写。',
+        '2. 必须严格使用这四个二级标题，标题文字不得改动：## 当日概览、## 收支结构、## 账户与额度、## 后续建议。',
+        '3. 结论要具体：建议必须能对应到某笔账单、某条备注或某个账户。',
+        '4. 不要输出 Markdown 表格，使用短段落和短列表，全文 300-450 字。',
+        '5. 同一条建议只写一次，不要在不同小节重复表述。',
+        '6. 后续建议只给方向性做法（如控制某类支出、关注某个账户），禁止设定具体花费目标或存款金额。',
+        '7. 只有事实中确实存在“已超限”账户时才允许说“超限/超额”；冲动消费为 0 时不要评价冲动消费。',
+        '',
+        '【账本事实】',
+        f"统计日期：{ctx['label']}",
+    ]
+    lines.extend(_fact_common_lines(ctx))
     lines.append('请直接输出报告正文，不要复述这些数据清单。')
     return '\n'.join(lines)
 
@@ -1136,82 +1874,512 @@ def build_day_report_prompt(ctx):
 def build_report_prompt(ctx):
     if ctx.get('period') == 'day':
         return build_day_report_prompt(ctx)
-    cur, prev = ctx['current'], ctx['previous']
-    total_expense = cur['expense'] or 1
-    expense_cats = [c for c in ctx['categories'] if c['kind'] == 'expense'][:8]
-    income_cats = [c for c in ctx['categories'] if c['kind'] == 'income'][:6]
     lines = [
-        '你是一名严谨、克制的个人财务分析师。请根据下面这位用户的真实账本数据，撰写一份中文月度财务分析报告。',
+        '你是一名严谨、克制的个人财务分析师。请根据下面这份真实账本事实，撰写一份中文月度财务分析报告。',
         '',
         '写作要求：',
-        '1. 只能依据给定数据，不得编造收入、支出、账户或投资行为。',
+        '1. 只能引用下方【账本事实】里出现的数字和结论，禁止自行计算、换算或推测；写不出依据的判断就不要写。',
         '2. 必须严格使用这四个二级标题，标题文字不得改动：## 本期概览、## 收支结构、## 账户与额度、## 下月建议。',
-        '3. 结论要具体，直接引用给出的金额与百分比；避免空泛口号与夸张措辞。',
+        '3. 结论要具体：建议必须能对应到某笔账单、某条备注或某个账户，不要写放之四海而皆准的空话。',
         '4. 不要输出 Markdown 表格，使用短段落和短列表，全文 350-500 字。',
         '5. 同一条建议只写一次，不要在不同小节重复表述。',
-        '6. 下月建议只给方向性做法（如控制某类支出、关注超限账户），禁止设定具体花费目标或存款金额；报告中出现的任何数字都必须与上方数据完全一致，不得自行推算新数字。',
-        '7. 结尾单独一行注明：本报告由本地模型生成，仅供参考。',
+        '6. 下月建议只给方向性做法（如控制某类支出、关注某个账户），禁止设定具体花费目标或存款金额。',
+        '7. 只有事实中确实存在“已超限”账户时才允许说“超限/超额”；冲动消费为 0 时不要评价冲动消费。',
         '',
-        '【账本数据】',
+        '【账本事实】',
         f"统计月份：{ctx['month']}",
-        f"本月收入：{cur['income']:.2f} 元；本月支出：{cur['expense']:.2f} 元；结余：{cur['balance']:.2f} 元；记账笔数：{cur['count']}",
-        f"上月收入：{prev['income']:.2f} 元；上月支出：{prev['expense']:.2f} 元；上月结余：{prev['balance']:.2f} 元",
-        f"账户总资产（借记卡与电子钱包余额）：{ctx['assets']:.2f} 元；信用卡欠款：{ctx['liabilities']:.2f} 元；净资产：{ctx['net_assets']:.2f} 元",
     ]
-    if cur['income'] > 0:
-        lines.append(f"本月结余率：{(cur['balance'] / cur['income'] * 100):.1f}%")
-    lines.append('')
-    lines.append('支出分类（按金额降序）：')
-    if expense_cats:
-        for c in expense_cats:
-            lines.append(f"- {c['category']}：{c['amount']:.2f} 元，占支出 {c['amount'] / total_expense * 100:.1f}%")
-    else:
-        lines.append('- 本月无支出记录')
-    lines.append('收入分类：')
-    if income_cats:
-        for c in income_cats:
-            lines.append(f"- {c['category']}：{c['amount']:.2f} 元")
-    else:
-        lines.append('- 本月无收入记录')
-    if ctx['top_expense_days']:
-        lines.append('支出最高的日期：')
-        for d in ctx['top_expense_days']:
-            lines.append(f"- {d['tx_date']}：{d['amount']:.2f} 元")
-    lines.append('')
-    limit_cards = [a for a in ctx['accounts'] if a['monthly_limit'] > 0]
-    if limit_cards:
-        lines.append('设置了月消费上限的账户（“月限额”是本月最多可以花的上限，不是要花完的目标）：')
-        for a in limit_cards:
-            used = a['month_used']
-            if used > a['monthly_limit']:
-                state = f"已超限 {used - a['monthly_limit']:.2f} 元"
-            else:
-                state = f"剩余额度 {a['monthly_limit'] - used:.2f} 元"
-            rate = used / a['monthly_limit'] * 100
-            lines.append(f"- {a['bank']} · {a['card_name']}：月限额 {a['monthly_limit']:.2f} 元，"
-                         f"本月已用 {used:.2f} 元（{rate:.0f}%），{state}")
-    else:
-        lines.append('所有账户均未设置月消费上限（不限额，无需讨论额度使用）。')
-    active_used = len([a for a in ctx['accounts'] if a['month_used'] > 0])
-    lines.append(f'本月有 {active_used} 个账户产生过交易记录（并非没有交易）；账户总资产 {ctx["assets"]:.2f} 元，'
-                 f'信用卡欠款 {ctx["liabilities"]:.2f} 元，净资产 {ctx["net_assets"]:.2f} 元。')
-    lines.append('')
+    lines.extend(_fact_common_lines(ctx))
     lines.append('请直接输出报告正文，不要复述这些数据清单。')
     return '\n'.join(lines)
 
 
+# ---------------- AI 输出事实校验 ----------------
+
+MONEY_RE = re.compile(r'(?:¥|￥)\s*(-?\d[\d,]*(?:\.\d+)?)|(-?\d[\d,]*(?:\.\d+)?)\s*(?:元|块钱|块)')
+SMALL_MONEY_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:毛|角)')
+# 「吃掉一块钱」这类中文数字同样是金额陈述，必须对账
+CN_MONEY_RE = re.compile(r'([一两二三四五六七八九十])\s*(?:块|元)')
+CN_NUM = {'一': 1, '两': 2, '二': 2, '三': 3, '四': 4, '五': 5,
+          '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+PERCENT_RE = re.compile(r'(\d+(?:\.\d+)?)\s*[%％]')
+
+# 高风险结论：只有事实成立时才允许出现
+RISK_RULES = [
+    ('over_limit', ('超限', '超额', '超出额度', '额度不够'), '没有任何账户超过月限额'),
+    ('moonlight', ('月光族', '月光', '入不敷出', '月月光'), '结余率并不低，不属于月光状态'),
+    ('impulse', ('冲动消费',), '本期冲动消费为 0 元、0 笔'),
+]
+
+
+def _to_float(text):
+    try:
+        return round(float(text.replace(',', '')), 2)
+    except (AttributeError, ValueError):
+        return None
+
+
+def _near(value, allowed, tolerance=0.01, floor=0.02):
+    for a in allowed:
+        if abs(value - a) <= max(floor, abs(a) * tolerance):
+            return a
+    return None
+
+
+def collect_allowed_amounts(ctx):
+    """允许出现在输出中的金额：事实包里的金额 + 可验证的分类合计。"""
+    facts = ctx.get('facts') or collect_fact_numbers(ctx)
+    allowed = list(facts['amounts'])
+    cats = [float(c['amount']) for c in ctx['categories']]
+    for i in range(len(cats)):
+        for j in range(i + 1, len(cats)):
+            allowed.append(round(cats[i] + cats[j], 2))
+    return allowed
+
+
+def audit_ai_output(text, ctx):
+    """把输出里的数字与结论逐项对账。
+
+    返回 {'ok': bool, 'issues': [...], 'warnings': [...], 'checked': n}
+    issues 表示可被账本直接证伪的硬冲突（会触发重试 / 替换为确定性摘要）。
+    """
+    facts = ctx.get('facts') or collect_fact_numbers(ctx)
+    allowed_amounts = collect_allowed_amounts(ctx)
+    allowed_percents = facts['percents']
+    issues, warnings = [], []
+    checked = 0
+
+    # 1) 金额：只允许引用事实包里存在的金额（或两个分类的合法合计）
+    for m in MONEY_RE.finditer(text):
+        raw = m.group(1) or m.group(2)
+        value = _to_float(raw)
+        if value is None:
+            continue
+        checked += 1
+        if value == 0:
+            continue
+        if _near(value, allowed_amounts) is None:
+            issues.append(f'金额「{raw} 元」在账本中找不到依据')
+    for m in SMALL_MONEY_RE.finditer(text):
+        value = round(float(m.group(1)) / 10, 2)
+        checked += 1
+        if value == 0:
+            continue
+        if _near(value, allowed_amounts) is None:
+            issues.append(f'金额「{m.group(1)} 毛」在账本中找不到依据')
+    for m in CN_MONEY_RE.finditer(text):
+        value = float(CN_NUM[m.group(1)])
+        checked += 1
+        if _near(value, allowed_amounts) is None:
+            issues.append(f'金额「{m.group(1)} 块钱」在账本中找不到依据')
+
+    # 2) 比例：必须能由事实包里的金额算出来
+    for m in PERCENT_RE.finditer(text):
+        value = _to_float(m.group(1))
+        if value is None:
+            continue
+        checked += 1
+        if _near(value, allowed_percents) is None:
+            warnings.append(f'比例「{m.group(1)}%」未在账本中直接出现')
+
+    # 3) 语义槽位：结余 / 总资产 / 欠款这类唯一口径的数字必须精确
+    slots = [
+        ('结余率', 'percent', facts['percents'], facts['percents'], '结余率'),
+        ('结余', 'money', float(ctx['current']['balance']), float(ctx['previous']['balance']), '结余'),
+        ('净资产', 'money', float(ctx['net_assets']), None, '净资产'),
+        ('总资产', 'money', float(ctx['assets']), None, '账户总资产'),
+        ('信用卡欠款', 'money', float(ctx['liabilities']), None, '信用卡欠款'),
+    ]
+    prev_markers = ('上期', '上月', '上一', '去年', '上个月')
+    for kw, kind, cur_value, prev_value, label in slots:
+        start = text.find(kw)
+        while start >= 0:
+            if kind == 'percent' and text[start:start + 3] != '结余率':
+                start = text.find(kw, start + 1)
+                continue
+            window = text[start:start + 26]
+            line_start = max(text.rfind('\n', 0, start), text.rfind('。', 0, start))
+            before = text[line_start + 1:start]
+            is_prev = bool(prev_value is not None and (
+                any(before.startswith(mk) for mk in prev_markers)
+                or any(mk in before[:14] for mk in prev_markers)))
+            expected = prev_value if is_prev else cur_value
+            m = PERCENT_RE.search(window) if kind == 'percent' else MONEY_RE.search(window)
+            if m:
+                raw = m.group(1) if kind == 'percent' else (m.group(1) or m.group(2))
+                value = _to_float(raw)
+                checked += 1
+                allowed = expected if isinstance(expected, list) else [expected]
+                if value is not None and _near(value, allowed) is None:
+                    suffix = '（上期）' if is_prev else ''
+                    shown = f'{allowed[0]:.2f}' if len(allowed) == 1 else '账本中的比例'
+                    issues.append(f'{label}{suffix}写成了 {raw}，账本中是 {shown}')
+            start = text.find(kw, start + 1)
+
+    # 4) 高风险结论：事实不成立时不允许出现
+    ano = ctx.get('anomalies') or {}
+    conditions = {
+        'over_limit': bool(ano.get('over_limit_accounts')),
+        'moonlight': (ctx.get('savings_rate') or 0) < 10,
+        'impulse': bool(ano.get('impulse_count')),
+    }
+    for key, words, reason in RISK_RULES:
+        if conditions.get(key):
+            continue
+        flagged = False
+        for w in words:
+            if flagged:
+                break
+            idx = text.find(w)
+            # “没有超限”“冲动消费为 0”这类否定表述是允许的
+            while idx >= 0:
+                before = text[max(0, idx - 10):idx]
+                negations = ('没有', '并没', '并未', '无', '未', '零', '0 ', '不是', '不算', '不属于')
+                if not any(neg in before for neg in negations):
+                    issues.append(f'出现「{w}」的判断，但{reason}')
+                    flagged = True
+                    break
+                idx = text.find(w, idx + 1)
+
+    # 去重，保留顺序
+    seen = set()
+    uniq = []
+    for item in issues:
+        if item not in seen:
+            seen.add(item)
+            uniq.append(item)
+    return {'ok': not uniq, 'issues': uniq, 'warnings': warnings, 'checked': checked}
+
+
+def deterministic_report_text(ctx):
+    """校验失败时的兜底：全部数字直接来自事实包，保证可对账。"""
+    cur, prev = ctx['current'], ctx['previous']
+    is_day = ctx.get('period') == 'day'
+    scope = '当日' if is_day else '本月'
+    savings = ctx.get('savings_rate') or 0
+    lines = ['## 当日概览' if is_day else '## 本期概览',
+             f"{scope}收入 {cur['income']:.2f} 元，支出 {cur['expense']:.2f} 元，结余 {cur['balance']:.2f} 元，"
+             f"共 {cur['count']} 笔账单" + (f"，结余率 {savings:.1f}%。" if cur['income'] else "。"),
+             f"上一期（{ctx['previous_label']}）支出 {prev['expense']:.2f} 元，结余 {prev['balance']:.2f} 元。",
+             '',
+             '## 收支结构']
+    expense_cats = [c for c in ctx['categories'] if c['kind'] == 'expense']
+    if expense_cats:
+        for c in expense_cats[:6]:
+            share = c.get('share')
+            if share is None:
+                share = c['amount'] / (cur['expense'] or 1) * 100
+            lines.append(f"- {c['category']}：{c['amount']:.2f} 元，占支出 {share:.1f}%")
+    else:
+        lines.append('- 本期没有支出记录。')
+    notes = ctx.get('notes') or []
+    cov = ctx.get('coverage') or {}
+    if notes:
+        lines.append(f"本期共有 {len(notes)} 条备注，记录了具体消费场景，例如："
+                     f"「{notes[0]['note']}」（{notes[0]['amount']:.2f} 元，{notes[0]['category']}）。")
+    lines.extend(['', '## 账户与额度' if is_day else '## 账户与额度'])
+    limit_cards = [a for a in ctx['accounts'] if float(a['monthly_limit']) > 0]
+    over = [a for a in limit_cards if a['month_over']]
+    if limit_cards:
+        if over:
+            for a in over:
+                lines.append(f"- {a['bank']} · {a['card_name']} 已超限：已用 {a['month_used']:.2f} / 月限额 {a['monthly_limit']:.2f} 元。")
+        else:
+            used_rate = max((a['month_percent'] or 0) for a in limit_cards)
+            lines.append(f"设置月限额的 {len(limit_cards)} 个账户均未超限，最高使用率 {used_rate:.1f}%。")
+    else:
+        lines.append('所有账户都没有设置月消费上限。')
+    lines.append(f"账户总资产 {ctx['assets']:.2f} 元，信用卡欠款 {ctx['liabilities']:.2f} 元，净资产 {ctx['net_assets']:.2f} 元。")
+    lines.extend(['', '## 后续建议' if is_day else '## 下月建议'])
+    if expense_cats:
+        top = expense_cats[0]
+        share = top.get('share') or (top['amount'] / (cur['expense'] or 1) * 100)
+        lines.append(f"- {top['category']}占支出的 {share:.1f}%，是本期最大项，可优先从这里找节省空间。")
+    if over:
+        lines.append('- 已超限账户需要先恢复额度，再考虑新增消费。')
+    elif limit_cards:
+        lines.append('- 限额账户目前都在额度内，保持现有节奏即可。')
+    else:
+        lines.append('- 可以为常用账户设置月限额，让超支更早被发现。')
+    if cov.get('transactions_without_note'):
+        lines.append(f"- 本期有 {cov['transactions_without_note']} 笔账单没有备注，补上备注能让下次分析更具体。")
+
+    return '\n'.join(lines)
+
+
+def deterministic_roast_text(ctx):
+    cur = ctx['current']
+    expense_cats = [c for c in ctx['categories'] if c['kind'] == 'expense']
+    ano = ctx.get('anomalies') or {}
+    savings = ctx.get('savings_rate') or 0
+    top = expense_cats[0] if expense_cats else None
+    lines = ['## 管家开场',
+             f"这个月一共 {cur['count']} 笔账单，收入 {cur['income']:.2f} 元、支出 {cur['expense']:.2f} 元，"
+             f"结余 {cur['balance']:.2f} 元。先把数字摆清楚，再聊别的。",
+             '', '## 本月审判']
+    if top:
+        share = top.get('share') or (top['amount'] / (cur['expense'] or 1) * 100)
+        lines.append(f"{top['category']}是本月最大的一笔开销，{top['amount']:.2f} 元，占支出 {share:.1f}%。")
+    else:
+        lines.append('本月没有支出记录，账本安静得像放假。')
+    if ano.get('impulse_count'):
+        lines.append(f"冲动消费 {ano['impulse_count']} 笔、{ano['impulse_amount']:.2f} 元，标记得很诚实。")
+    else:
+        lines.append('本月没有标记冲动消费，这一点值得表扬。')
+    if ano.get('over_limit_accounts'):
+        lines.append('有账户已经超限，额度先补上再说。')
+    lines.extend(['', '## 一句忠告',
+                  f"结余率 {savings:.1f}%，保持这个节奏比任何理财鸡汤都实在。"])
+    return '\n'.join(lines)
+
+
+# ---------------- 云端模型配置 ----------------
+
+AI_DEFAULTS = {
+    'base_url': '',
+    'model': '',
+    'api_key': '',
+    'temperature': 0.3,
+    'timeout': 180.0,
+}
+
+
+class LLMError(Exception):
+    pass
+
+
+def mask_api_key(key):
+    """掩码只暴露首尾各 4 位，中间用圆点占位；太短的密钥整体打码。"""
+    key = str(key or '')
+    if not key:
+        return ''
+    if len(key) <= 10:
+        return '••••••'
+    dots = '•' * max(6, min(12, len(key) - 8))
+    return f"{key[:4]}{dots}{key[-4:]}"
+
+
+def read_settings(conn):
+    return {r['key']: r['value'] for r in conn.execute('SELECT key, value FROM app_settings').fetchall()}
+
+
+def write_setting(conn, key, value):
+    conn.execute('INSERT INTO app_settings(key,value) VALUES(?,?) '
+                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, str(value)))
+
+
+def load_ai_config(conn=None):
+    """默认值 ← 环境变量 ← 数据库配置。返回可直接使用的云端模型配置。"""
+    cfg = dict(AI_DEFAULTS)
+    cfg['base_url'] = (os.environ.get('AI_BASE_URL') or '').strip().rstrip('/')
+    cfg['model'] = (os.environ.get('AI_MODEL') or '').strip()
+    if os.environ.get('AI_API_KEY'):
+        cfg['api_key'] = os.environ['AI_API_KEY']
+    try:
+        cfg['timeout'] = float(os.environ.get('AI_TIMEOUT') or cfg['timeout'])
+    except ValueError:
+        pass
+
+    own = conn is None
+    conn = conn or connect()
+    try:
+        stored = read_settings(conn)
+    except sqlite3.Error:
+        stored = {}
+    finally:
+        if own:
+            conn.close()
+    for key, field in (('ai.base_url', 'base_url'), ('ai.model', 'model'), ('ai.api_key', 'api_key')):
+        if stored.get(key):
+            cfg[field] = stored[key]
+    for key, field in (('ai.temperature', 'temperature'), ('ai.timeout', 'timeout')):
+        if stored.get(key):
+            try:
+                cfg[field] = float(stored[key])
+            except ValueError:
+                pass
+    cfg['base_url'] = str(cfg['base_url']).strip().rstrip('/')
+    cfg['model'] = str(cfg['model']).strip()
+    cfg['provider'] = 'openai'
+    cfg['configured'] = bool(stored.get('ai.model'))
+    return cfg
+
+
+def validate_ai_payload(data, existing=None):
+    ex = existing or {}
+
+    def pick(key, default):
+        return data[key] if key in data and data[key] is not None else default
+
+    provider = str(pick('provider', 'openai')).strip().lower()
+    if provider not in ('', 'openai'):
+        raise ValueError('只支持云端 OpenAI 兼容接口')
+    base_url = str(pick('base_url', ex.get('base_url', ''))).strip().rstrip('/')
+    if not base_url:
+        raise ValueError('请填写云端服务地址，例如 https://api.deepseek.com/v1')
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        raise ValueError('服务地址需要是完整的 http(s) 地址，例如 https://api.deepseek.com/v1')
+    model = str(pick('model', ex.get('model', ''))).strip()
+    if not model:
+        raise ValueError('模型名称不能为空')
+    if len(model) > 120:
+        raise ValueError('模型名称过长')
+    api_key = str(pick('api_key', ex.get('api_key', '')) or '').strip()
+    clearing = bool(data.get('clear_key'))
+    if api_key == '' and clearing:
+        api_key = ''
+    elif api_key == '' and ex.get('api_key'):
+        api_key = ex['api_key']  # 未填写表示保持原密钥
+    if not api_key and not clearing:
+        raise ValueError('使用云端模型需要填写 API Key')
+    if len(api_key) > 400:
+        raise ValueError('API Key 过长')
+    try:
+        temperature = round(float(pick('temperature', ex.get('temperature', 0.3))), 2)
+    except (TypeError, ValueError):
+        raise ValueError('温度需要是数字')
+    if not 0 <= temperature <= 2:
+        raise ValueError('温度需要在 0 - 2 之间')
+    try:
+        timeout = float(pick('timeout', ex.get('timeout', 180)))
+    except (TypeError, ValueError):
+        raise ValueError('超时时间需要是数字')
+    if not 5 <= timeout <= 600:
+        raise ValueError('超时时间需要在 5 - 600 秒之间')
+    return dict(provider='openai', base_url=base_url, model=model, api_key=api_key,
+                temperature=temperature, timeout=timeout)
+
+
+def openai_root(base_url):
+    base = str(base_url).rstrip('/')
+    return base if base.endswith('/v1') else base + '/v1'
+
+
+def llm_request(prompt, cfg, stream=True, temperature=None, num_predict=900):
+    """统一的生成入口：返回迭代器（stream=True）或完整文本（stream=False）。"""
+    if not cfg.get('base_url') or not cfg.get('model') or not cfg.get('api_key'):
+        raise LLMError('还没有配置云端模型，请到设置页填写服务地址、模型名和 API Key。')
+    timeout = float(cfg.get('timeout') or 180)
+    temp = cfg.get('temperature', 0.3) if temperature is None else temperature
+
+    url = openai_root(cfg['base_url']) + '/chat/completions'
+    body = json.dumps({
+        'model': cfg['model'],
+        'messages': [{'role': 'user', 'content': prompt}],
+        'temperature': temp,
+        'max_tokens': num_predict,
+        'stream': stream,
+    }).encode('utf-8')
+    headers = {'Content-Type': 'application/json',
+               'Authorization': f"Bearer {cfg.get('api_key') or ''}"}
+
+    req = urllib.request.Request(url, data=body, headers=headers)
+    try:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        detail = ''
+        try:
+            detail = e.read().decode('utf-8', 'ignore')[:300]
+        except Exception:
+            pass
+        if e.code in (401, 403):
+            raise LLMError(f'模型鉴权失败（{e.code}），请检查 API Key。{detail}'.strip())
+        if e.code == 404:
+            raise LLMError(f'模型或接口不存在（404）：{cfg["model"]}，请检查服务地址与模型名。{detail}'.strip())
+        raise LLMError(f'模型服务返回错误 {e.code}。{detail}'.strip())
+    except urllib.error.URLError as e:
+        raise LLMError(f'无法连接模型服务（{cfg["base_url"]}）：{str(e.reason).rstrip("。")}')
+    return resp
+
+
+def llm_stream_text(prompt, cfg, temperature=None, num_predict=900):
+    """逐段产出模型输出文本；失败抛 LLMError。"""
+    resp = llm_request(prompt, cfg, stream=True, temperature=temperature, num_predict=num_predict)
+    with resp:
+        for raw in resp:
+            line = raw.decode('utf-8', 'ignore').strip()
+            if not line:
+                continue
+            if line.startswith('data:'):
+                line = line[5:].strip()
+            if line == '[DONE]':
+                break
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if obj.get('error'):
+                raise LLMError(str(obj['error']))
+            for choice in obj.get('choices', []):
+                text = (choice.get('delta') or {}).get('content')
+                if text:
+                    yield text
+
+
+def llm_complete_text(prompt, cfg, temperature=None, num_predict=900):
+    """非流式生成，用于校验失败后的定向重试。"""
+    resp = llm_request(prompt, cfg, stream=False, temperature=temperature, num_predict=num_predict)
+    with resp:
+        raw = resp.read().decode('utf-8', 'ignore')
+    try:
+        obj = json.loads(raw or '{}')
+    except json.JSONDecodeError:
+        raise LLMError('模型返回了无法解析的内容')
+    if obj.get('error'):
+        raise LLMError(str(obj['error']))
+    choices = obj.get('choices') or []
+    if not choices:
+        raise LLMError('模型没有返回内容')
+    return ((choices[0].get('message') or {}).get('content') or '').strip()
+
+
+def test_ai_connection(cfg):
+    """连接测试：返回可用模型、延迟与错误类型，便于区分地址 / 密钥 / 模型问题。"""
+    started = time.time()
+    if not cfg.get('base_url'):
+        return {'ok': False, 'kind': 'input', 'message': '还没有填写服务地址'}
+    url = openai_root(cfg['base_url']) + '/models'
+    headers = {'Accept': 'application/json',
+               'Authorization': f"Bearer {cfg.get('api_key') or ''}"}
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=min(float(cfg.get('timeout') or 10), 10)) as resp:
+            data = json.loads(resp.read().decode('utf-8') or '{}')
+        latency = int((time.time() - started) * 1000)
+        models = [m.get('id', '') for m in data.get('data', [])][:50]
+        ready = any(m == cfg['model'] or m.split(':')[0] == cfg['model'] for m in models) if models else True
+        return {'ok': True, 'latency_ms': latency, 'models': models, 'model_ready': ready,
+                'message': f'连接成功，延迟 {latency} ms' + ('' if ready else f'；未在列表中找到 {cfg["model"]}')}
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return {'ok': False, 'kind': 'auth', 'message': f'鉴权失败（{e.code}），请检查 API Key'}
+        if e.code == 404:
+            return {'ok': False, 'kind': 'endpoint', 'message': f'接口路径不存在（404）：{url}'}
+        return {'ok': False, 'kind': 'http', 'message': f'服务返回错误 {e.code}'}
+    except urllib.error.URLError as e:
+        return {'ok': False, 'kind': 'network',
+                'message': f'无法连接（{cfg["base_url"]}）：{str(e.reason).rstrip("。")}'}
+    except Exception as e:
+        return {'ok': False, 'kind': 'unknown', 'message': f'测试失败：{e}'}
+
+
+def config_public(cfg):
+    return {
+        'provider': 'openai',
+        'provider_label': '云端模型',
+        'base_url': cfg.get('base_url', ''),
+        'model': cfg.get('model', ''),
+        'temperature': cfg.get('temperature', 0.3),
+        'timeout': cfg.get('timeout', 180),
+        'has_key': bool(cfg.get('api_key')),
+        'api_key_masked': mask_api_key(cfg.get('api_key')),
+        'source': 'database' if cfg.get('configured') else 'environment',
+    }
+
+
 def sse(event, payload):
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-
-def ollama_config():
-    base = os.environ.get('OLLAMA_BASE_URL', DEFAULT_OLLAMA_BASE).strip().rstrip('/') or DEFAULT_OLLAMA_BASE
-    model = os.environ.get('OLLAMA_MODEL', DEFAULT_OLLAMA_MODEL).strip() or DEFAULT_OLLAMA_MODEL
-    try:
-        timeout = float(os.environ.get('OLLAMA_TIMEOUT', '180'))
-    except ValueError:
-        timeout = 180.0
-    return base, model, timeout
 
 
 def safe_next(target):
@@ -1534,33 +2702,89 @@ def adjust_account(aid):
     finally:
         conn.close()
 
+PAGE_SIZES = (10, 20, 50, 100)
+DEFAULT_PAGE_SIZE = 20
+
+
+def normalize_page_args(args):
+    """服务端分页参数：page ≥ 1，page_size 只允许 10/20/50/100，非法值回退 20。"""
+    try:
+        page = int(str(args.get('page') or 1))
+    except (TypeError, ValueError):
+        page = 1
+    page = max(1, page)
+    try:
+        page_size = int(str(args.get('page_size') or DEFAULT_PAGE_SIZE))
+    except (TypeError, ValueError):
+        page_size = DEFAULT_PAGE_SIZE
+    if page_size not in PAGE_SIZES:
+        page_size = DEFAULT_PAGE_SIZE
+    return page, page_size
+
+
+def transaction_filters(args):
+    where, params = [], []
+    day_arg = args.get('day') or args.get('date')
+    month_arg = args.get('month')
+    if day_arg:
+        where.append('tx_date=?'); params.append(normalize_day(day_arg))
+    elif month_arg:
+        where.append('tx_date LIKE ?'); params.append(normalize_month(month_arg) + '%')
+    for key, col in [('kind', 'kind'), ('category', 'category')]:
+        val = args.get(key)
+        if val:
+            where.append(f'{col}=?'); params.append(val)
+    search = (args.get('search') or '').strip()
+    if search:
+        where.append('(note LIKE ? OR category LIKE ?)'); params.extend([f'%{search}%'] * 2)
+    return where, params
+
+
 @app.get('/api/transactions')
 def get_transactions():
-    conn = connect(); where = []; params = []
+    conn = connect()
     try:
-        day_arg = request.args.get('day') or request.args.get('date')
-        month_arg = request.args.get('month')
-        if day_arg:
-            where.append('tx_date=?'); params.append(normalize_day(day_arg))
-        elif month_arg:
-            where.append('tx_date LIKE ?'); params.append(normalize_month(month_arg) + '%')
-        for key, col in [('kind', 'kind'), ('category', 'category')]:
-            val = request.args.get(key)
-            if val:
-                where.append(f'{col}=?'); params.append(val)
-        search = request.args.get('search', '').strip()
-        if search:
-            where.append('(note LIKE ? OR category LIKE ?)'); params.extend([f'%{search}%'] * 2)
-        sql = 'SELECT t.*,a.bank,a.card_name,a.card_type,a.channel FROM transactions t LEFT JOIN accounts a ON a.id=t.account_id'
-        if where:
-            sql += ' WHERE ' + ' AND '.join(where)
-        sql += ' ORDER BY tx_date DESC,id DESC'
-        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        where, params = transaction_filters(request.args)
+        clause = (' WHERE ' + ' AND '.join(where)) if where else ''
+        total = conn.execute('SELECT COUNT(*) FROM transactions' + clause, params).fetchone()[0]
+        page, page_size = normalize_page_args(request.args)
+        pages = max(1, math.ceil(total / page_size)) if total else 0
+        page = min(page, pages) if pages else 1
+        offset = (page - 1) * page_size
+        rows = with_created_at([dict(r) for r in conn.execute(
+            'SELECT t.*,a.bank,a.card_name,a.card_type,a.channel FROM transactions t '
+            'LEFT JOIN accounts a ON a.id=t.account_id' + clause +
+            ' ORDER BY tx_date DESC,id DESC LIMIT ? OFFSET ?', params + [page_size, offset]).fetchall()])
+        # 汇总按「筛选后的全部记录」算，不受分页影响，页脚与导出保持一致
+        agg = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount END),0) income,"
+            "COALESCE(SUM(CASE WHEN kind='expense' THEN amount END),0) expense "
+            "FROM transactions" + clause, params).fetchone()
     except ValueError as e:
         return jsonify(error=str(e)), 400
     finally:
         conn.close()
-    return jsonify(rows)
+    return jsonify(items=rows, total=total, page=page, page_size=page_size, pages=pages,
+                   income=round(float(agg['income']), 2), expense=round(float(agg['expense']), 2))
+
+
+@app.get('/api/transactions/all')
+def get_transactions_all():
+    """导出 / 打印场景需要全量数据时的显式入口，避免前端误以为默认接口不带分页。"""
+    conn = connect()
+    try:
+        where, params = transaction_filters(request.args)
+        sql = ('SELECT t.*,a.bank,a.card_name,a.card_type,a.channel FROM transactions t '
+               'LEFT JOIN accounts a ON a.id=t.account_id')
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        sql += ' ORDER BY tx_date DESC,id DESC'
+        rows = with_created_at([dict(r) for r in conn.execute(sql, params).fetchall()])
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    finally:
+        conn.close()
+    return jsonify(items=rows, total=len(rows))
 
 @app.post('/api/transactions')
 def add_transaction():
@@ -1935,11 +3159,11 @@ def delete_challenge(challenge_id):
         conn.close()
 
 
-@app.get('/api/lab/animal')
-def get_money_animal():
+@app.get('/api/lab/sbti')
+def get_sbti():
     conn = connect()
     try:
-        return jsonify(money_animal_payload(conn))
+        return jsonify(sbti_payload(conn))
     finally:
         conn.close()
 
@@ -1953,6 +3177,64 @@ def get_blindbox():
         conn.close()
 
 
+def correction_prompt(prompt, issues):
+    lines = ['', '', '【校对反馈】你上一次的输出出现了下面这些与账本不符或缺乏依据的内容：']
+    for item in issues[:8]:
+        lines.append(f'- {item}')
+    lines.append('请重写全文，只使用上面【账本事实】里出现过的金额、比例和结论；'
+                 '无法在事实中找到依据的判断请直接删掉，不要解释，不要保留原来的数字。')
+    return prompt + '\n'.join(lines)
+
+
+def generation_stream(kind, prompt, ctx, cfg, meta, temperature, num_predict, fallback_text):
+    """统一的 SSE 生成链路：流式输出 → 事实校验 → 定向重试 → 确定性兜底。"""
+
+    def stream():
+        yield sse('start', {**meta, 'kind': kind, 'model': cfg['model'],
+                            'provider': cfg.get('provider'), 'base_url': cfg['base_url']})
+        text = ''
+        try:
+            for chunk in llm_stream_text(prompt, cfg, temperature=temperature, num_predict=num_predict):
+                text += chunk
+                yield sse('delta', {'text': chunk})
+        except LLMError as e:
+            yield sse('error', {'error': str(e)})
+            return
+        except Exception as e:
+            yield sse('error', {'error': f'生成失败：{e}'})
+            return
+
+        audit = audit_ai_output(text, ctx)
+        if audit['ok']:
+            yield sse('done', {**meta, 'kind': kind, 'model': cfg['model'],
+                               'audit': {'ok': True, 'warnings': audit['warnings'],
+                                         'checked': audit['checked']}})
+            return
+
+        yield sse('audit', {'ok': False, 'issues': audit['issues'], 'stage': 'retry'})
+        corrected = ''
+        try:
+            corrected = llm_complete_text(correction_prompt(prompt, audit['issues']), cfg,
+                                          temperature=temperature, num_predict=num_predict)
+        except LLMError:
+            corrected = ''
+        if corrected:
+            second = audit_ai_output(corrected, ctx)
+            if second['ok']:
+                yield sse('replace', {'text': corrected, 'reason': 'retry'})
+                yield sse('done', {**meta, 'kind': kind, 'model': cfg['model'],
+                                   'audit': {'ok': True, 'retried': True,
+                                             'warnings': second['warnings']}})
+                return
+        yield sse('replace', {'text': fallback_text, 'reason': 'fallback',
+                              'issues': audit['issues']})
+        yield sse('done', {**meta, 'kind': kind, 'model': cfg['model'],
+                           'audit': {'ok': False, 'fallback': True, 'issues': audit['issues']}})
+
+    return Response(stream(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no', 'Connection': 'keep-alive'})
+
+
 @app.post('/api/roast')
 def roast():
     d = request.get_json(silent=True) or {}
@@ -1962,51 +3244,15 @@ def roast():
         return jsonify(error=str(e)), 400
     conn = connect()
     try:
+        ctx = build_fact_pack(conn, month)
         prompt = build_roast_prompt(conn, month)
     finally:
         conn.close()
 
-    base, model, timeout = ollama_config()
-    payload = json.dumps({
-        'model': model,
-        'prompt': prompt,
-        'stream': True,
-        'keep_alive': '10m',
-        'options': {'temperature': 0.75, 'num_predict': 700},
-    }).encode('utf-8')
-
-    def stream():
-        yield sse('start', {'model': model, 'month': month, 'kind': 'roast', 'base_url': base})
-        try:
-            req = urllib.request.Request(base + '/api/generate', data=payload,
-                                         headers={'Content-Type': 'application/json'})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                for raw in resp:
-                    line = raw.decode('utf-8', 'ignore').strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if obj.get('error'):
-                        yield sse('error', {'error': str(obj['error'])})
-                        return
-                    if obj.get('response'):
-                        yield sse('delta', {'text': obj['response']})
-                    if obj.get('done'):
-                        break
-            yield sse('done', {'model': model, 'month': month, 'kind': 'roast'})
-        except urllib.error.HTTPError as e:
-            hint = '模型可能尚未下载，请执行 ollama pull ' + model if e.code == 404 else ''
-            yield sse('error', {'error': f'Ollama 返回错误 {e.code}。{hint}'.strip()})
-        except urllib.error.URLError as e:
-            yield sse('error', {'error': f'无法连接本地 Ollama（{base}）：{str(e.reason).rstrip("。")}。'})
-        except Exception as e:
-            yield sse('error', {'error': f'生成失败：{e}'})
-
-    return Response(stream(), mimetype='text/event-stream',
-                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no', 'Connection': 'keep-alive'})
+    cfg = load_ai_config()
+    return generation_stream('roast', prompt, ctx, cfg, {'month': month},
+                             temperature=round(min(1.0, cfg['temperature'] + 0.4), 2),
+                             num_predict=900, fallback_text=deterministic_roast_text(ctx))
 
 
 @app.get('/api/backup')
@@ -2101,18 +3347,69 @@ def export_csv():
     mem = io.BytesIO(output.getvalue().encode('utf-8-sig'))
     return send_file(mem, mimetype='text/csv', as_attachment=True, download_name='个人账单.csv')
 
-@app.get('/api/ollama/status')
-def ollama_status():
-    base, model, _ = ollama_config()
+@app.get('/api/model/status')
+def model_status():
+    cfg = load_ai_config()
+    result = test_ai_connection(cfg)
+    payload = dict(ok=result['ok'], provider=cfg.get('provider'), model=cfg['model'],
+                   base_url=cfg['base_url'], models=result.get('models', [])[:20],
+                   model_ready=result.get('model_ready', False))
+    if not result['ok']:
+        payload['error'] = result['message']
+        payload['kind'] = result.get('kind')
+    return jsonify(payload)
+
+
+@app.get('/api/model/config')
+@app.get('/api/settings')
+@app.get('/api/config')
+def get_model_config():
+    return jsonify(config_public(load_ai_config()))
+
+
+@app.post('/api/model/config')
+@app.post('/api/settings')
+@app.post('/api/config')
+def save_model_config():
+    d = request.get_json(silent=True) or {}
+    conn = connect()
     try:
-        req = urllib.request.Request(base + '/api/tags', headers={'Accept': 'application/json'})
-        with urllib.request.urlopen(req, timeout=3) as resp:
-            data = json.loads(resp.read().decode('utf-8') or '{}')
-        models = [m.get('name', '') for m in data.get('models', [])]
-        ready = any(m == model or m.split(':')[0] == model for m in models) if models else False
-        return jsonify(ok=True, base_url=base, model=model, models=models[:20], model_ready=ready)
+        current = load_ai_config(conn)
+        p = validate_ai_payload(d, current)
+        conn.execute("DELETE FROM app_settings WHERE key='ai.provider'")
+        write_setting(conn, 'ai.base_url', p['base_url'])
+        write_setting(conn, 'ai.model', p['model'])
+        write_setting(conn, 'ai.api_key', p['api_key'])
+        write_setting(conn, 'ai.temperature', f"{p['temperature']:.2f}")
+        write_setting(conn, 'ai.timeout', f"{p['timeout']:.0f}")
+        write_setting(conn, 'ai.updated_at', datetime.now().isoformat(timespec='seconds'))
+        conn.commit()
+    except ValueError as e:
+        conn.rollback()
+        return jsonify(error=str(e)), 400
     except Exception as e:
-        return jsonify(ok=False, base_url=base, model=model, error=f'无法连接 Ollama：{str(e).rstrip("。")}')
+        conn.rollback()
+        return jsonify(error=f'保存失败：{e}'), 500
+    finally:
+        conn.close()
+    # 配置写入数据库后立即生效，后续请求直接读取，无需重启或重建容器
+    return jsonify(ok=True, message='已保存，下一次生成会立刻使用新配置',
+                   config=config_public(load_ai_config()))
+
+
+@app.post('/api/model/test')
+def test_model_connection():
+    d = request.get_json(silent=True) or {}
+    current = load_ai_config()
+    try:
+        candidate = validate_ai_payload(d, current) if d else current
+    except ValueError as e:
+        return jsonify(ok=False, kind='input', message=str(e)), 400
+    result = test_ai_connection(candidate)
+    result['model'] = candidate['model']
+    result['base_url'] = candidate['base_url']
+    return jsonify(result)
+
 
 @app.post('/api/report')
 def generate_report():
@@ -2123,60 +3420,16 @@ def generate_report():
         return jsonify(error=str(e)), 400
     conn = connect()
     try:
-        ctx = report_context(conn, p['month'], p['day'] or None)
+        ctx = build_fact_pack(conn, p['month'], p['day'] or None)
     finally:
         conn.close()
 
-    base, model, timeout = ollama_config()
     prompt = build_report_prompt(ctx)
-    payload = json.dumps({
-        'model': model,
-        'prompt': prompt,
-        'stream': True,
-        # 让模型在内存中保留 10 分钟，避免重复生成时反复加载（冷启动约 5 秒）
-        'keep_alive': '10m',
-        'options': {'temperature': 0.25, 'num_predict': 900},
-    }).encode('utf-8')
-
-    def stream():
-        yield sse('start', {'model': model, 'period': p['period'], 'label': p['label'],
-                            'month': p['month'], 'day': p['day'], 'base_url': base})
-        try:
-            req = urllib.request.Request(base + '/api/generate', data=payload,
-                                         headers={'Content-Type': 'application/json'})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                for raw in resp:
-                    line = raw.decode('utf-8', 'ignore').strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if obj.get('error'):
-                        yield sse('error', {'error': str(obj['error'])})
-                        return
-                    if obj.get('response'):
-                        yield sse('delta', {'text': obj['response']})
-                    if obj.get('done'):
-                        break
-            yield sse('done', {'model': model, 'period': p['period'], 'label': p['label'],
-                               'month': p['month'], 'day': p['day']})
-        except urllib.error.HTTPError as e:
-            detail = ''
-            try:
-                detail = e.read().decode('utf-8', 'ignore')[:300]
-            except Exception:
-                pass
-            hint = '模型可能尚未下载，请执行 ollama pull ' + model if e.code == 404 else ''
-            yield sse('error', {'error': f'Ollama 返回错误 {e.code}。{detail} {hint}'.strip()})
-        except urllib.error.URLError as e:
-            yield sse('error', {'error': f'无法连接本地 Ollama（{base}）：{str(e.reason).rstrip("。")}。请确认 ollama serve 已启动，并检查 OLLAMA_BASE_URL。'})
-        except Exception as e:
-            yield sse('error', {'error': f'生成失败：{e}'})
-
-    return Response(stream(), mimetype='text/event-stream',
-                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no', 'Connection': 'keep-alive'})
+    cfg = load_ai_config()
+    meta = {'period': p['period'], 'label': p['label'], 'month': p['month'], 'day': p['day']}
+    return generation_stream('report', prompt, ctx, cfg, meta,
+                             temperature=min(0.4, float(cfg['temperature'])),
+                             num_predict=900, fallback_text=deterministic_report_text(ctx))
 
 @app.errorhandler(413)
 def too_large(_e):

@@ -507,6 +507,7 @@ const dragState = {
   from: 0,         // 起始格位
   index: null,     // 落点格位
   outside: false,  // 卡片被拖出了本组范围（松手即取消）
+  cancelled: false, // 按 Esc 主动取消本次拖拽
   scrollY: 0,      // 起始滚动位置
   slot: null,      // 虚线占位槽
   endedAt: 0
@@ -660,6 +661,7 @@ function startCardDrag(card, e) {
   dragState.index = null;
   dragState.scrollY = window.scrollY;
 
+  container.classList.add('is-sorting');
   const r = card.getBoundingClientRect();
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', card.dataset.id);
@@ -689,6 +691,7 @@ function startGroupDrag(section, e) {
   dragState.index = null;
   dragState.scrollY = window.scrollY;
 
+  host.classList.add('is-sorting');
   const r = section.getBoundingClientRect();
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', section.dataset.group || '');
@@ -761,6 +764,7 @@ function bindReorder() {
     const from = dragState.from;
     const to = dragState.index;
     const outside = dragState.outside;
+    const cancelled = dragState.cancelled;
 
     dragState.el = null;
     dragState.mode = '';
@@ -769,12 +773,21 @@ function bindReorder() {
     dragState.slots = null;
     dragState.elHeight = 0;
     dragState.outside = false;
+    dragState.cancelled = false;
     dragState.index = null;
     dragState.endedAt = Date.now();
     el.classList.remove('is-drag');
     if (dragState.slot && dragState.slot.parentNode) dragState.slot.parentNode.removeChild(dragState.slot);
     dragState.slot = null;
+    document.querySelectorAll('.acc-items.is-sorting, #accountsList.is-sorting')
+      .forEach(node => node.classList.remove('is-sorting'));
 
+    // 越界 / Esc：给出可理解的反馈，而不是只有“没反应”
+    if (cancelled) {
+      toast('已取消排序：本次拖拽没有改动顺序', 'warn');
+      renderAccounts();
+      return;
+    }
     if (to == null) { renderAccounts(); return; }
 
     // 机构：按新顺序写 group_order，被筛选掉的机构保持原位
@@ -785,19 +798,34 @@ function bindReorder() {
         .map(x => x.dataset.group);
       if (to === from) { renderAccounts(); return; }
       keys.splice(Math.max(0, Math.min(to, keys.length)), 0, key);
+      announce(`机构「${key}」已移动到第 ${to + 1} 位`);
       saveGroupOrder(visibleGroupOrder(keys));
       return;
     }
 
     // 卡片：只重排它所在容器内的顺序，其他机构的卡不受影响
-    if (outside) { renderAccounts(); return; }
+    if (outside) {
+      toast('已取消排序：请把卡片放到网格内', 'warn');
+      renderAccounts();
+      return;
+    }
     const id = Number(el.dataset.id);
     const ids = Array.from(container.querySelectorAll(':scope > .acc-card'))
       .filter(x => x !== el)
       .map(x => Number(x.dataset.id));
     if (to === from) { renderAccounts(); return; }
     ids.splice(Math.max(0, Math.min(to, ids.length)), 0, id);
+    announce(`账户已移动到第 ${to + 1} 位`);
     saveSlotOrder(ids);
+  });
+
+  // Esc 取消拖拽：键盘与触控板用户也能退出，而不是被动等待松手
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !dragState.el) return;
+    dragState.cancelled = true;
+    dragState.outside = true;
+    if (dragState.slot) dragState.slot.classList.add('is-off');
+    e.preventDefault();
   });
 
   // 触屏：点按卡片固定/收起详情（拖拽在触屏不可用，顺序改用菜单里的前移后移）

@@ -13,7 +13,7 @@ function chart(canvasId, daily) {
   ctx.clearRect(0, 0, w, h);
 
   if (!daily || !daily.length) {
-    ctx.fillStyle = '#8b9099';
+    ctx.fillStyle = '#6F6862';
     ctx.font = '12px -apple-system,"Microsoft YaHei",sans-serif';
     ctx.fillText('本月暂无数据', 4, 24);
     return;
@@ -22,8 +22,8 @@ function chart(canvasId, daily) {
   const max = Math.max(1, ...daily.flatMap(d => [Number(d.income), Number(d.expense)]));
   const plotH = h - pad.t - pad.b;
   const plotW = w - pad.l - pad.r;
-  ctx.strokeStyle = '#e8eaed';
-  ctx.fillStyle = '#8b9099';
+  ctx.strokeStyle = '#E1D7D7';
+  ctx.fillStyle = '#6F6862';
   ctx.font = '10px -apple-system,"Microsoft YaHei",sans-serif';
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
@@ -41,12 +41,12 @@ function chart(canvasId, daily) {
     const base = pad.t + plotH;
     const hi = Number(d.income) / max * plotH;
     const he = Number(d.expense) / max * plotH;
-    ctx.fillStyle = '#1a7a52';
+    ctx.fillStyle = '#557A57';
     ctx.fillRect(x, base - hi, barW, hi);
-    ctx.fillStyle = '#a83c3c';
+    ctx.fillStyle = '#A33538';
     ctx.fillRect(x + barW + 1, base - he, barW, he);
     if (daily.length <= 15 || i % Math.ceil(daily.length / 12) === 0) {
-      ctx.fillStyle = '#8b9099';
+      ctx.fillStyle = '#6F6862';
       ctx.fillText(String(d.tx_date).slice(-2), x, h - 8);
     }
   });
@@ -90,20 +90,8 @@ async function loadDashboard() {
   await loadBlindbox();
 }
 
-async function loadBlindbox() {
-  const body = document.getElementById('blindboxBody');
-  if (!body) return;
-  try {
-    const data = await api('/api/lab/blindbox');
-    if (!data.found) {
-      body.innerHTML = '<div class="subtle">账本还太新，等有几天旧账单后就能翻到“历史上的今天”。</div>';
-      return;
-    }
-    const t = data.transaction;
-    const when = data.reason === 'same_day' && data.years_ago > 0
-      ? `${data.years_ago} 年前的今天`
-      : `${data.days_ago} 天前`;
-    body.innerHTML = `<div class="blindbox-line">
+function blindboxTxn(t, when) {
+  return `<div class="blindbox-line">
       <div class="blindbox-date">${escapeHtml(when)}</div>
       <div class="blindbox-main">
         <strong>${t.kind === 'income' ? '收入' : '支出'} · ${escapeHtml(t.category)}</strong>
@@ -111,6 +99,22 @@ async function loadBlindbox() {
       </div>
       <div class="blindbox-note">${escapeHtml(t.note || '没有备注')} · ${escapeHtml(t.bank ? t.bank + ' · ' + t.card_name : (t.account || '未指定账户'))} · ${escapeHtml(t.tx_date)}</div>
     </div>`;
+}
+
+/* 历史上的今天：只翻往年同月同日，没有就是没有 */
+async function loadBlindbox() {
+  const body = document.getElementById('blindboxBody');
+  if (!body) return;
+  body.innerHTML = '<span class="subtle">正在翻账本…</span>';
+  try {
+    const data = await api('/api/lab/blindbox');
+    if (data.found) {
+      body.innerHTML = blindboxTxn(data.transaction, `${data.years_ago} 年前的今天 · ${data.source_date}`);
+      return;
+    }
+    const [mm, dd] = String(data.month_day || '').split('-');
+    const label = mm && dd ? `${Number(mm)}月${Number(dd)}日` : '今天';
+    body.innerHTML = `<div class="blindbox-empty"><p class="blindbox-empty-title">往年今日（${label}）没有记录</p></div>`;
   } catch (e) {
     body.innerHTML = `<div class="subtle">${escapeHtml(e.message)}</div>`;
   }
@@ -160,7 +164,7 @@ async function loadTransfers() {
     <td>${escapeHtml((t.to_bank || '') + ' · ' + (t.to_name || '账户'))}</td>
     <td class="num">${money(t.amount)}</td>
     <td>${escapeHtml(t.note || '')}</td>
-    <td><button class="btn btn-danger" onclick="deleteTransfer(${t.id})">删除</button></td>
+    <td><div class="td-actions"><button class="icon-btn is-danger" title="删除转账" aria-label="删除转账" onclick="deleteTransfer(${t.id})">${ACT_ICON.del}</button></div></td>
   </tr>`).join('');
 }
 
@@ -178,7 +182,7 @@ async function deleteTransfer(id) {
 let reportText = '';
 let reportRunning = false;
 let reportAbort = null;
-let reportModel = '';
+let reportAudit = null;
 let analyticsPeriod = 'month';
 
 function analyticsPeriodValue(period = analyticsPeriod) {
@@ -214,20 +218,7 @@ function setAnalyticsPeriod(period, reload = true) {
   document.getElementById('aIncomeLabel').textContent = scope + '收入';
   document.getElementById('aExpenseLabel').textContent = scope + '支出';
   document.getElementById('analyticsCategoryTitle').textContent = scope + '收支分类';
-  const model = document.getElementById('reportModel');
-  if (model) {
-    model.textContent =
-      `由本地 Ollama 模型基于${analyticsPeriod === 'day' ? '所选日期' : '当前月份'}的账本数据生成`;
-  }
-  // 占位段落会随重置/生成被整体替换，这里只在仍存在时同步文案
-  const placeholder = document.getElementById('reportPlaceholder');
-  if (placeholder) placeholder.innerHTML = reportPlaceholderHtml();
   if (reload) loadAnalytics();
-}
-
-function reportPlaceholderHtml() {
-  const scope = analyticsScope();
-  return `点击“生成财务报告”，系统会汇总${scope}收支、分类明细、账户余额与额度使用情况，调用本地 Ollama 生成分析报告。使用前请确认 <code>ollama serve</code> 已运行，并已下载模型（默认 <code>qwen2.5:3b</code>）。`;
 }
 
 async function initAnalytics() {
@@ -260,7 +251,63 @@ async function initAnalytics() {
   document.getElementById('roastGenerate').addEventListener('click', generateRoast);
   document.getElementById('roastCopy').addEventListener('click', copyRoast);
   await loadAnalytics();
-  checkOllama();
+}
+
+/* 账户资产与负债：资产 / 负债两组排行，条长 = 占本组合计的比例 */
+function accountKindLabel(a) {
+  if (a.card_type === 'credit') return '信用卡';
+  if (a.channel === 'wechat') return '微信零钱';
+  if (a.channel === 'alipay') return '支付宝余额';
+  return a.debit_class ? `借记卡 · ${a.debit_class}` : '借记卡';
+}
+
+function balanceGroup(title, items, total, emptyText, zeroText, liability) {
+  const rows = items.filter(i => i.amount !== 0).sort((x, y) => y.amount - x.amount);
+  const zeros = items.length - rows.length;
+  const head = `<div class="bs-group-head"><span>${title}</span><b class="${liability ? 'red' : ''}">${money(total)}</b></div>`;
+  const body = rows.length
+    ? rows.map(i => {
+      const share = total > 0 ? Math.max(0, Math.min(100, i.amount / total * 100)) : 0;
+      return `<div class="bs-row" title="${escapeHtml(i.name)} · ${escapeHtml(i.kind)}">
+        <span class="bs-name">${escapeHtml(i.name)}</span>
+        <span class="bs-kind">${escapeHtml(i.kind)}${i.off ? ' · 已停用' : ''}</span>
+        <div class="bs-bar"><span style="width:${Math.max(1, share).toFixed(1)}%"></span></div>
+        <span class="bs-share">${share.toFixed(1)}%</span>
+        <span class="bs-amount">${money(i.amount)}</span>
+      </div>`;
+    }).join('')
+    : `<div class="bs-empty">${emptyText}</div>`;
+  const note = zeros > 0 && rows.length ? `<div class="bs-note">${zeroText.replace('N', zeros)}</div>` : '';
+  return `<section class="bs-group${liability ? ' is-liability' : ''}">${head}${body}${note}</section>`;
+}
+
+function renderBalanceSheet(accounts) {
+  const assets = accounts
+    .filter(a => a.card_type !== 'credit')
+    .map(a => ({ name: `${a.bank} · ${a.card_name}`, amount: Number(a.balance) || 0,
+                 kind: accountKindLabel(a), off: !a.active }));
+  const debts = accounts
+    .filter(a => a.card_type === 'credit')
+    .map(a => ({ name: `${a.bank} · ${a.card_name}`, amount: Number(a.credit_used) || 0,
+                 kind: Number(a.credit_limit) > 0 ? `额度 ${money(a.credit_limit)}` : '信用卡',
+                 off: !a.active }));
+
+  const assetSum = assets.reduce((sum, i) => sum + i.amount, 0);
+  const debtSum = debts.reduce((sum, i) => sum + i.amount, 0);
+  const net = assetSum - debtSum;
+
+  document.getElementById('bsList').innerHTML = accounts.length
+    ? balanceGroup('资产 · 借记卡与钱包', assets, assetSum, '还没有借记卡或钱包账户',
+                   '另有 N 个账户余额为 0', false)
+      + balanceGroup('负债 · 信用卡', debts, debtSum, '没有信用卡欠款',
+                     '另有 N 张卡当前无欠款', true)
+    : '<div class="bs-empty">尚未添加账户</div>';
+
+  const netEl = document.getElementById('bsNet');
+  netEl.textContent = money(net);
+  netEl.classList.toggle('red', net < 0);
+  document.getElementById('bsRatio').textContent =
+    assetSum > 0 ? `负债率 ${(debtSum / assetSum * 100).toFixed(1)}%` : '';
 }
 
 async function loadAnalytics() {
@@ -273,10 +320,6 @@ async function loadAnalytics() {
   document.getElementById('aExpense').textContent = money(stats.expense);
   document.getElementById('aAssets').textContent = money(stats.assets);
   document.getElementById('aLiabilities').textContent = money(stats.liabilities);
-  document.getElementById('analyticsLimitHint').textContent =
-    analyticsPeriod === 'day'
-      ? '月限额按自然月统计 · 当日消费单独列出 · 仅显示已设置月限额的账户'
-      : '月限额按自然月统计 · 仅显示已设置月限额的账户';
 
   const groups = stats.categories;
   const maxCat = Math.max(1, ...groups.map(c => Number(c.amount)));
@@ -290,14 +333,7 @@ async function loadAnalytics() {
       </div>`).join('')
     : `<div class="subtle">${analyticsScope()}暂无记录</div>`;
 
-  document.getElementById('analyticsAccounts').innerHTML = accounts.map(a => {
-    const credit = a.card_type === 'credit';
-    const kind = credit ? '信用卡' : (a.channel === 'wechat' ? '微信' : a.channel === 'alipay' ? '支付宝' : '借记卡');
-    return `<div class="category-row">
-      <span class="category-label">${escapeHtml(a.bank + ' · ' + a.card_name)}（${kind}）</span>
-      <span class="category-value ${credit ? 'red' : ''}">${money(credit ? a.credit_used : a.balance)}</span>
-    </div>`;
-  }).join('') || '<div class="subtle">尚未添加账户</div>';
+  renderBalanceSheet(accounts);
 
   document.getElementById('analyticsLimits').innerHTML = stats.limit_cards.length
     ? stats.limit_cards.map(c => `<div>
@@ -308,24 +344,6 @@ async function loadAnalytics() {
         <div class="category-bar ${c.over ? 'over' : ''}"><span style="width:${Math.min(100, c.percent || 0)}%"></span></div>
       </div>`).join('')
     : '<div class="subtle">尚未设置月限额。可在银行卡管理中为账户填写“每月最高使用额度”。</div>';
-}
-
-async function checkOllama() {
-  const note = document.getElementById('reportNote');
-  try {
-    const status = await api('/api/ollama/status');
-    reportModel = status.model || '';
-    if (status.ok) {
-      document.getElementById('reportModel').textContent =
-        `本地模型 ${status.model}${status.model_ready ? '' : '（未检测到该模型，请先 ollama pull）'}`;
-      note.textContent = `服务地址 ${status.base_url} · 报告在本机生成，账本数据不会上传。`;
-    } else {
-      document.getElementById('reportModel').textContent = '本地 Ollama 未连接';
-      note.textContent = `未检测到 Ollama（${status.base_url}）。请先运行 ollama serve，并可通过 OLLAMA_BASE_URL、OLLAMA_MODEL 调整地址与模型。`;
-    }
-  } catch (e) {
-    note.textContent = '无法获取 Ollama 状态，生成时会再次尝试连接。';
-  }
 }
 
 function setReportStatus(text, withSpinner, isError) {
@@ -348,8 +366,8 @@ function resetReport() {
   }
   reportRunning = false;
   reportText = '';
-  const body = document.getElementById('reportBody');
-  body.innerHTML = `<p class="report-placeholder" id="reportPlaceholder">${reportPlaceholderHtml()}</p>`;
+  reportAudit = null;
+  document.getElementById('reportBody').innerHTML = '';
   document.getElementById('reportCopy').classList.add('hidden');
   document.getElementById('reportExport').classList.add('hidden');
   document.getElementById('reportError').classList.add('hidden');
@@ -370,7 +388,7 @@ async function generateReport() {
   btn.disabled = true;
   btn.textContent = '生成中…';
   document.getElementById('reportBody').innerHTML = '';
-  setReportStatus(`正在分析 ${value} 账本并等待本地模型输出…`, true);
+  setReportStatus(`正在分析 ${value} 账本…`, true);
   reportAbort = new AbortController();
   try {
     const res = await fetch('/api/report', {
@@ -426,16 +444,26 @@ function handleReportChunk(chunk) {
     return;
   }
   if (event === 'start') {
-    reportModel = payload.model || reportModel;
-    if (payload.model) {
-      document.getElementById('reportModel').textContent = `本地模型 ${payload.model} · 正在生成`;
-    }
   } else if (event === 'delta') {
     reportText += payload.text || '';
     renderReport();
+  } else if (event === 'audit') {
+    const n = (payload.issues || []).length;
+    setReportStatus(`发现 ${n} 处与账本不一致的地方，正在按账本重写…`, true);
+  } else if (event === 'replace') {
+    reportText = payload.text || '';
+    reportAudit = { reason: payload.reason || '', issues: payload.issues || [] };
+    renderReport();
+    if (payload.reason === 'fallback') {
+      document.getElementById('reportError').classList.add('hidden');
+      setReportStatus('模型输出与账本冲突，已改为按账本数据生成的确定性摘要', false, true);
+    } else {
+      setReportStatus('已按账本数据重写', false);
+    }
   } else if (event === 'error') {
     showReportError(payload.error || '生成失败');
   } else if (event === 'done') {
+    if (payload && payload.audit) reportAudit = Object.assign({}, reportAudit, payload.audit);
     finishReport();
   }
 }
@@ -489,13 +517,10 @@ function renderReportHtml(text) {
 
 function finishReport() {
   if (!reportText.trim()) {
-    showReportError('模型没有返回内容。请确认模型已下载（ollama pull ' + (reportModel || 'qwen2.5:3b') + '）。');
+    showReportError('模型没有返回内容，请到设置页检查模型配置。');
     return;
   }
   setReportStatus('');
-  document.getElementById('reportModel').textContent =
-    `本地模型 ${reportModel || 'Ollama'} · ${analyticsPeriodValue()}`;
-  document.getElementById('reportNote').textContent = '报告在本机生成，账本数据未上传；内容仅供参考。';
   renderReport();
 }
 
@@ -512,8 +537,6 @@ function showReportError(message) {
 
 async function copyReport() {
   if (!reportText.trim()) return;
-  const note = document.getElementById('reportNote');
-  const original = note.textContent;
   try {
     await navigator.clipboard.writeText(reportText);
   } catch (e) {
@@ -524,8 +547,7 @@ async function copyReport() {
     document.execCommand('copy');
     ta.remove();
   }
-  note.textContent = '报告已复制到剪贴板';
-  setTimeout(() => { note.textContent = original; }, 2000);
+  toast('报告已复制');
 }
 
 function exportReport() {
@@ -546,14 +568,11 @@ function exportReport() {
 let roastText = '';
 let roastRunning = false;
 let roastAbort = null;
+let roastAudit = null;
 
 function roastMonth() {
   const value = analyticsPeriodValue();
   return analyticsPeriod === 'day' ? value.slice(0, 7) : value;
-}
-
-function roastPlaceholder() {
-  return '点一下“让管家吐槽一下”，它会结合本月收支、分类、冲动消费、心情和冷静室数据，写一段 250–400 字的月度吐槽。纯属娱乐，不构成财务建议。';
 }
 
 function resetRoast() {
@@ -563,7 +582,8 @@ function resetRoast() {
   }
   roastRunning = false;
   roastText = '';
-  document.getElementById('roastBody').innerHTML = `<p class="report-placeholder">${roastPlaceholder()}</p>`;
+  roastAudit = null;
+  document.getElementById('roastBody').innerHTML = '';
   document.getElementById('roastCopy').classList.add('hidden');
   document.getElementById('roastError').classList.add('hidden');
   document.getElementById('roastError').textContent = '';
@@ -638,27 +658,37 @@ function handleRoastChunk(chunk) {
   let payload;
   try { payload = JSON.parse(data); } catch (e) { return; }
   if (event === 'start') {
-    document.getElementById('roastModel').textContent = `本地模型 ${payload.model || 'Ollama'} · 正在吐槽`;
   } else if (event === 'delta') {
     roastText += payload.text || '';
     document.getElementById('roastBody').innerHTML = renderReportHtml(roastText);
     document.getElementById('roastBody').scrollTop = document.getElementById('roastBody').scrollHeight;
     document.getElementById('roastCopy').classList.toggle('hidden', !roastText.trim());
+  } else if (event === 'audit') {
+    const status = document.getElementById('roastStatus');
+    status.classList.remove('hidden');
+    status.innerHTML = '<span class="spinner"></span><span>发现与账本不一致的地方，管家正在重写…</span>';
+  } else if (event === 'replace') {
+    roastText = payload.text || '';
+    roastAudit = { reason: payload.reason || '', issues: payload.issues || [] };
+    document.getElementById('roastBody').innerHTML = renderReportHtml(roastText);
+    document.getElementById('roastCopy').classList.toggle('hidden', !roastText.trim());
+    if (payload.reason === 'fallback') {
+      document.getElementById('roastStatus').classList.add('hidden');
+    }
   } else if (event === 'error') {
     showRoastError(payload.error || '生成失败');
   } else if (event === 'done') {
+    if (payload && payload.audit) roastAudit = Object.assign({}, roastAudit, payload.audit);
     finishRoast();
   }
 }
 
 function finishRoast() {
   if (!roastText.trim()) {
-    showRoastError('模型没有返回内容。请确认 Ollama 已启动并已下载模型。');
+    showRoastError('模型没有返回内容，请到设置页检查模型配置。');
     return;
   }
   document.getElementById('roastStatus').classList.add('hidden');
-  document.getElementById('roastModel').textContent = '管家点评 · 仅供娱乐';
-  document.getElementById('roastNote').textContent = '由本地 Ollama 生成，账本数据未上传；内容仅供娱乐。';
   document.getElementById('roastCopy').classList.remove('hidden');
 }
 
@@ -677,8 +707,6 @@ function showRoastError(message) {
 
 async function copyRoast() {
   if (!roastText.trim()) return;
-  const note = document.getElementById('roastNote');
-  const original = note.textContent;
   try {
     await navigator.clipboard.writeText(roastText);
   } catch (e) {
@@ -689,6 +717,5 @@ async function copyRoast() {
     document.execCommand('copy');
     ta.remove();
   }
-  note.textContent = '吐槽已复制到剪贴板';
-  setTimeout(() => { note.textContent = original; }, 2000);
+  toast('吐槽已复制');
 }

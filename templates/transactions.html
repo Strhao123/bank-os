@@ -1,7 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}收支账单{% endblock %}
 {% block page_heading %}收支账单{% endblock %}
-{% block page_description %}记录每笔收入和支出，并关联具体账户{% endblock %}
 {% block content %}
 <div class="toolbar wrap">
   <div class="filters">
@@ -9,8 +8,12 @@
       <button type="button" data-period="month" class="active">按月</button>
       <button type="button" data-period="day">按日</button>
     </div>
-    <input type="month" id="txMonth" aria-label="账单月份">
-    <input type="date" id="txDay" class="hidden" aria-label="账单日期">
+    <div class="date-nav" role="group" aria-label="上一条 / 下一条">
+      <button type="button" class="date-step" id="txPrevPeriod" aria-label="上一条" title="上一条">‹</button>
+      <input type="month" id="txMonth" aria-label="账单月份">
+      <input type="date" id="txDay" class="hidden" aria-label="账单日期">
+      <button type="button" class="date-step" id="txNextPeriod" aria-label="下一条" title="下一条">›</button>
+    </div>
     <select id="txKind">
       <option value="">全部类型</option>
       <option value="income">收入</option>
@@ -32,12 +35,28 @@
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>日期</th><th>类型</th><th>分类</th><th>金额</th><th>账户</th><th>备注</th><th>操作</th></tr>
+        <tr><th>日期</th><th>类型</th><th>分类</th><th>金额</th><th>账户</th><th>备注</th><th>记录时间</th><th>操作</th></tr>
       </thead>
       <tbody id="txRows"></tbody>
     </table>
   </div>
   <div id="txEmpty" class="empty-state hidden">尚无账单记录</div>
+  <div class="tx-pager" id="txPager">
+    <span class="subtle" id="txPageInfo"></span>
+    <div class="tx-pager-controls">
+      <label class="tx-page-size">每页
+        <select id="txPageSize" aria-label="每页显示数量">
+          <option value="10">10 条</option>
+          <option value="20" selected>20 条</option>
+          <option value="50">50 条</option>
+          <option value="100">100 条</option>
+        </select>
+      </label>
+      <button class="btn btn-secondary" type="button" id="txPrev">上一页</button>
+      <div class="tx-pages" id="txPages" role="group" aria-label="页码"></div>
+      <button class="btn btn-secondary" type="button" id="txNext">下一页</button>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop" id="txModal">

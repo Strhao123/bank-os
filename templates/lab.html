@@ -1,15 +1,26 @@
 {% extends 'base.html' %}
 {% block title %}金钱实验室{% endblock %}
 {% block page_heading %}金钱实验室{% endblock %}
-{% block page_description %}把花钱这件事拿来做点实验：冷静一下、记录心情、看看平行人生，再留一封给未来的信{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static',filename='css/lab.css') }}">{% endblock %}
 {% block content %}
 
 <div class="seg lab-tabs" id="labTabs" role="tablist" aria-label="实验室功能">
-  <button type="button" data-tab="cooling" class="active" role="tab">🧊 冷静室</button>
-  <button type="button" data-tab="mood" role="tab">🫧 情绪账本</button>
-  <button type="button" data-tab="parallel" role="tab">🌌 平行人生</button>
-  <button type="button" data-tab="capsule" role="tab">⏳ 时间胶囊</button>
+  <button type="button" data-tab="cooling" class="active" role="tab">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M4.5 7.5l15 9M19.5 7.5l-15 9"/><path d="M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5"/></svg>
+    冷静室
+  </button>
+  <button type="button" data-tab="mood" role="tab">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="15" cy="10" r="1.2" fill="currentColor"/><path d="M8.5 14.5c1 2 2.3 3 3.5 3s2.5-1 3.5-3"/></svg>
+    情绪账本
+  </button>
+  <button type="button" data-tab="parallel" role="tab">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="9.5" ry="4.5" transform="rotate(-30 12 12)"/><ellipse cx="12" cy="12" rx="9.5" ry="4.5" transform="rotate(30 12 12)"/></svg>
+    平行人生
+  </button>
+  <button type="button" data-tab="capsule" role="tab">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M3 12h18M12 8v12"/><path d="M8 8V5h8v3"/></svg>
+    时间胶囊
+  </button>
 </div>
 
 <!-- 冷静室 -->
@@ -29,20 +40,20 @@
   <div class="two-col lab-cooling-grid">
     <div class="panel">
       <div class="panel-head">
-        <div><h3>正在冷却</h3><p class="subtle">先放一放，几天后再决定</p></div>
+        <div><h3>正在冷却</h3></div>
         <button class="btn btn-primary" type="button" onclick="openCoolingForm()">＋ 放一件进来</button>
       </div>
       <div id="coolingActive" class="cooling-list"></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>决定记录</h3><span class="subtle" id="coolingHistoryHint">忍住的和买下的都会留在这里</span></div>
+      <div class="panel-head"><h3>决定记录</h3></div>
       <div id="coolingHistory" class="cooling-history"></div>
     </div>
   </div>
 
   <div class="panel" id="challengePanel">
     <div class="panel-head">
-      <div><h3>无支出挑战</h3><p class="subtle">自动从账单里判断每天有没有花这项钱，不用手动打卡</p></div>
+      <div><h3>无支出挑战</h3></div>
       <button class="btn btn-secondary" type="button" onclick="openChallengeForm()">＋ 新建挑战</button>
     </div>
     <div id="challengeList" class="challenge-list"></div>
@@ -55,15 +66,28 @@
     <label>统计月份 <input type="month" id="moodMonth"></label>
   </div>
 
-  <div class="panel animal-panel" id="animalPanel">
-    <div class="animal-emoji" id="animalEmoji">🐱</div>
-    <div class="animal-body">
-      <div class="animal-name" id="animalName">你的金钱动物</div>
-      <div class="animal-tagline" id="animalTagline">先记几笔账，看看你像哪种动物</div>
-      <div class="animal-traits" id="animalTraits"></div>
-      <div class="animal-evidence subtle" id="animalEvidence"></div>
+  <div class="panel sbti-panel" id="sbtiPanel">
+    <div class="sbti-emblem" id="sbtiEmblem"></div>
+    <div class="sbti-body">
+      <div class="sbti-head">
+        <span class="sbti-code" id="sbtiCode">SBTI</span>
+        <span class="sbti-rarity" id="sbtiRarity"></span>
+      </div>
+      <div class="sbti-name" id="sbtiName">你的 SBTI 人格</div>
+      <div class="sbti-tagline" id="sbtiTagline">先记几笔账，看看账本里的你像哪种人格</div>
+      <div class="sbti-traits" id="sbtiTraits"></div>
+      <div class="sbti-evidence subtle" id="sbtiEvidence"></div>
+      <div class="sbti-note subtle" id="sbtiNote"></div>
+      <div class="sbti-actions">
+        <button class="btn btn-secondary" type="button" onclick="openSbtiGallery()">全部 27 型 →</button>
+        <button class="btn btn-secondary" type="button" onclick="openSbtiDetail()">15 维明细 →</button>
+      </div>
     </div>
   </div>
+  <p class="sbti-disclaimer">
+    SBTI 原版是 30 道自评题；这里用你的账本行为推演同一套 15 维，再按原版规则匹配人格。
+    它反映的是你<b>花钱时的样子</b>，不是全部的你；数据不够的维度会按中性处理并标注出来。
+  </p>
 
   <div class="stats-grid lab-stats">
     <div class="stat-card"><span>心情记录率</span><strong id="moodRatio">0%</strong><small id="moodCountHint">0 / 0 笔支出</small></div>
@@ -76,17 +100,17 @@
 
   <div class="two-col">
     <div class="panel">
-      <div class="panel-head"><h3>心情消费排行</h3><span class="subtle">按金额降序</span></div>
+      <div class="panel-head"><h3>心情消费排行</h3></div>
       <div id="moodList" class="category-list"></div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>冲动消费</h3><span class="subtle">记账时勾选“冲动消费”的支出</span></div>
+      <div class="panel-head"><h3>冲动消费</h3></div>
       <div id="impulsePanel" class="impulse-panel"></div>
     </div>
   </div>
 
   <div class="panel">
-    <div class="panel-head"><h3>情绪日历</h3><span class="subtle">格子里是当天的主导心情，颜色越深支出越高</span></div>
+    <div class="panel-head"><h3>情绪日历</h3></div>
     <div class="mood-calendar-wrap"><div id="moodCalendar" class="mood-calendar"></div></div>
   </div>
 </section>
@@ -113,7 +137,7 @@
     </div>
     <div class="parallel-actions">
       <span class="subtle" id="parallelRange"></span>
-      <button class="btn btn-secondary" type="button" id="parallelRandom">🎲 随机实验</button>
+      <button class="btn btn-secondary" type="button" id="parallelRandom">随机实验</button>
     </div>
   </div>
 
@@ -125,7 +149,7 @@
   </div>
 
   <div class="panel">
-    <div class="panel-head"><h3>平行人生累计</h3><span class="subtle">按年 · 柱子是本金，浅色部分是收益</span></div>
+    <div class="panel-head"><h3>平行人生累计</h3></div>
     <canvas id="parallelChart" height="300"></canvas>
     <p class="lab-story" id="parallelStory"></p>
     <p class="lab-disclaimer">只是基于你账本平均值的趣味模拟，不构成投资建议；现实里的收益会有波动。</p>
@@ -137,7 +161,6 @@
   <div class="toolbar">
     <div>
       <h3 class="capsule-heading">给未来的自己写一封信</h3>
-      <p class="subtle">写下此刻的想法和一个小目标，到期后回来看看实现了没有。</p>
     </div>
     <button class="btn btn-primary" type="button" onclick="openCapsuleForm()">＋ 写一封</button>
   </div>
@@ -232,9 +255,44 @@
   </div>
 </div>
 
+<!-- SBTI 人格图鉴 -->
+<div class="modal-backdrop" id="sbtiGalleryModal">
+  <div class="modal modal-gallery">
+    <div class="modal-head">
+      <h3>SBTI 人格图鉴 · 27 型</h3>
+      <button class="close-btn" type="button" onclick="closeModal('sbtiGalleryModal')" aria-label="关闭">&times;</button>
+    </div>
+    <div class="sbti-gallery" id="sbtiGallery"></div>
+  </div>
+</div>
+
+<!-- SBTI 15 维明细 -->
+<div class="modal-backdrop" id="sbtiDetailModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>15 维明细</h3>
+      <button class="close-btn" type="button" onclick="closeModal('sbtiDetailModal')" aria-label="关闭">&times;</button>
+    </div>
+    <div class="sbti-detail" id="sbtiDetail"></div>
+  </div>
+</div>
+
+<!-- SBTI 官方结果卡 -->
+<div class="modal-backdrop" id="sbtiCardModal">
+  <div class="modal modal-card-view">
+    <div class="modal-head">
+      <h3 id="sbtiCardTitle">SBTI 结果卡</h3>
+      <button class="close-btn" type="button" onclick="closeModal('sbtiCardModal')" aria-label="关闭">&times;</button>
+    </div>
+    <img class="sbti-card-view" id="sbtiCardImg" alt="" loading="lazy">
+    <p class="sbti-card-credit">插画与文案来自 SBTI 原版测试，版权归原作者（B站 @蛆肉儿串儿）所有。</p>
+  </div>
+</div>
+
 <canvas id="confettiCanvas" class="confetti-canvas" aria-hidden="true"></canvas>
 {% endblock %}
 {% block extra_js %}
+<script src="{{ url_for('static',filename='js/sbti-art.js') }}"></script>
 <script src="{{ url_for('static',filename='js/lab.js') }}"></script>
 <script>initLab();</script>
 {% endblock %}

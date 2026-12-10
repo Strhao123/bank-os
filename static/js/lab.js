@@ -6,7 +6,7 @@ let parallelCache = null;
 let parallelLoaded = false;
 let challengeCache = null;
 let capsuleCache = null;
-let animalCache = null;
+let sbtiCache = null;
 
 const $ = id => document.getElementById(id);
 
@@ -319,28 +319,160 @@ function addDays(iso, days) {
 async function loadMood() {
   try {
     const month = $('moodMonth').value || currentMonth();
-    const [mood, animal] = await Promise.all([
+    const [mood, sbti] = await Promise.all([
       api('/api/lab/mood?month=' + encodeURIComponent(month)),
-      api('/api/lab/animal'),
+      api('/api/lab/sbti'),
     ]);
     moodCache = mood;
-    animalCache = animal;
+    sbtiCache = sbti;
     renderMood(mood);
-    renderAnimal(animal);
+    renderSbti(sbti);
   } catch (e) {
     alert(e.message);
   }
 }
 
-function renderAnimal(data) {
-  if (!data || !data.animal) return;
-  const a = data.animal;
-  $('animalEmoji').textContent = a.emoji;
-  $('animalName').textContent = `你是「${a.name}」型金钱动物`;
-  $('animalTagline').textContent = a.tagline;
-  $('animalTraits').innerHTML = (a.traits || []).map(t => `<span>${escapeHtml(t)}</span>`).join('');
-  const evidence = (data.evidence || []).join(' · ');
-  $('animalEvidence').textContent = evidence ? `判定依据：${evidence}` : '';
+/* SBTI 人格图鉴：列出全部 27 型，当前这一型高亮 */
+async function openSbtiGallery() {
+  if (!sbtiCache) {
+    try { sbtiCache = await api('/api/lab/sbti'); } catch (e) { alert(e.message); return; }
+  }
+  const types = sbtiCache.types || [];
+  const current = sbtiCache.type || {};
+  if (!types.length) return;
+  $('sbtiGallery').innerHTML = types.map(t => {
+    const isCurrent = t.code === current.code;
+    const art = typeof sbtiImg === 'function' ? sbtiImg(t.code, 76, { lazy: true }) : '';
+    const rule = t.special === 'fallback'
+      ? '所有类型匹配度 < 60% 时兜底'
+      : (t.special === 'drink_gate' ? '原版饮酒题触发，账本无法触发'
+        : `模式 ${t.pattern}`);
+    return `<article class="sbti-card${isCurrent ? ' is-current' : ''}"
+        role="button" tabindex="0"
+        onclick="openSbtiCard('${escapeHtml(t.code)}')"
+        onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSbtiCard('${escapeHtml(t.code)}')}">
+      <div class="sbti-card-art">${art}</div>
+      <div class="sbti-card-head">
+        <h4>${escapeHtml(t.name)}</h4>
+        <span class="sbti-card-code">${escapeHtml(t.code)}</span>
+        ${isCurrent ? '<span class="sbti-badge">当前</span>' : ''}
+      </div>
+      <p class="sbti-card-tagline">${escapeHtml(t.tagline)}</p>
+      <ul class="sbti-card-traits">${(t.traits || []).map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
+      <p class="sbti-card-rule">${escapeHtml(t.rarity_label)} ${escapeHtml(t.share)} · ${escapeHtml(rule)}</p>
+    </article>`;
+  }).join('');
+  openModal('sbtiGalleryModal');
+}
+
+/* 点图鉴里的卡片：看官方原卡 */
+function openSbtiCard(code) {
+  const url = typeof sbtiCardUrl === 'function' ? sbtiCardUrl(code) : '';
+  if (!url) return;
+  $('sbtiCardTitle').textContent = `${sbtiLabel(code)} · ${code}`;
+  $('sbtiCardImg').src = url;
+  $('sbtiCardImg').alt = `${sbtiLabel(code)}（${code}）官方结果卡`;
+  openModal('sbtiCardModal');
+}
+
+/* 15 维明细：每个维度都摊开它的推演信号，方便核对 */
+function openSbtiDetail() {
+  const data = sbtiCache;
+  if (!data || !data.dimensions) return;
+  const models = data.models || [];
+  const dims = data.dimensions || [];
+  const type = data.type || {};
+
+  const lead = data.ready
+    ? `<div class="sbti-detail-lead">
+    当前人格 <b>${escapeHtml(type.name || '')}</b>（${escapeHtml(type.code || '')}）·
+    模式 <b>${escapeHtml(data.pattern || '')}</b> ·
+    匹配度 <b>${data.similarity}%</b> ·
+    与模板距离 <b>${data.distance}</b> / 30 ·
+    精确命中 <b>${data.exact}</b> / 15 维
+    ${data.fallback ? '<br>没有类型匹配度达到 60%，已按原版规则兜底为「傻乐者」。' : ''}
+  </div>`
+    : `<div class="sbti-detail-lead">
+    支出记录还不够（${data.expense_count || 0} / ${data.need || 5} 笔），先不做人格匹配。<br>
+    下面是目前的 15 维推演结果，灰显的维度表示账本里还缺对应信号。
+  </div>`;
+
+  const bars = models.map(m => `<div class="sbti-model-row">
+      <span class="sbti-model-name">${escapeHtml(m.name)}</span>
+      <span class="sbti-model-track"><span class="sbti-model-fill" style="width:${m.score}%"></span></span>
+      <span class="sbti-model-score">${m.score}</span>
+    </div>`).join('');
+
+  const order = ['S', 'E', 'A', 'Ac', 'So'];
+  const grouped = order.map(code => {
+    const list = dims.filter(d => d.key.replace(/[0-9]/g, '') === code);
+    if (!list.length) return '';
+    const m = models.find(x => x.code === code) || { name: code, desc: '' };
+    return `<div class="sbti-dim-group">
+      <h4>${escapeHtml(m.name)}<span>${escapeHtml(m.desc || '')}</span></h4>
+      ${list.map(d => `<div class="sbti-dim${d.enough ? '' : ' is-weak'}">
+        <span class="sbti-dim-key">${escapeHtml(d.key)}</span>
+        <div class="sbti-dim-main">
+          <div class="sbti-dim-name">${escapeHtml(d.name)}<em>${escapeHtml(d.level_desc)}</em></div>
+          <div class="sbti-dim-evidence">${escapeHtml(d.evidence)}</div>
+        </div>
+        <span class="sbti-dim-level is-${d.level}">${escapeHtml(d.level)}</span>
+      </div>`).join('')}
+    </div>`;
+  }).join('');
+
+  const foot = `<div class="sbti-detail-foot">
+    规则来自 SBTI 原版：15 维各取 L/M/H，与 25 个标准人格的模式串做曼哈顿距离，
+    相似度 = (1 − 距离 / 30) × 100%，最佳匹配 < 60% 时兜底「傻乐者」。
+    灰显的维度表示账本数据还不够，暂按中性（M）参与匹配。
+  </div>`;
+
+  $('sbtiDetail').innerHTML = lead
+    + `<div class="sbti-model">${bars}</div>`
+    + grouped + foot;
+  openModal('sbtiDetailModal');
+}
+
+function renderSbti(data) {
+  if (!data) return;
+
+  // 数据不够：明确显示「还没有结论」，不硬套一个人格
+  if (!data.ready || !data.type) {
+    const have = data.expense_count || 0;
+    const need = data.need || 5;
+    $('sbtiEmblem').innerHTML = typeof sbtiEmptySvg === 'function' ? sbtiEmptySvg(96) : '';    $('sbtiEmblem').setAttribute('aria-hidden', 'true');
+    $('sbtiCode').textContent = 'SBTI';
+    const emptyRarity = $('sbtiRarity');
+    emptyRarity.textContent = '';
+    emptyRarity.className = 'sbti-rarity';
+    $('sbtiName').textContent = '还看不出你是哪一型';
+    $('sbtiTagline').textContent = '先记几笔账，这里会长出你的人格';
+    $('sbtiTraits').innerHTML = '';
+    $('sbtiEvidence').textContent = `已有 ${have} 笔支出，还差 ${Math.max(0, need - have)} 笔开始推演`;
+    $('sbtiNote').textContent = '';
+    return;
+  }
+
+  const t = data.type;
+  const art = typeof sbtiImg === 'function' ? sbtiImg(t.code, 96) : '';
+  if (art) {
+    $('sbtiEmblem').innerHTML = art;
+  }
+  $('sbtiEmblem').setAttribute('aria-hidden', art ? 'true' : 'false');
+  $('sbtiCode').textContent = t.code;
+  const rarity = $('sbtiRarity');
+  rarity.textContent = `${t.rarity_label} · ${t.share}`;
+  rarity.className = 'sbti-rarity is-' + String(t.rarity || '').toLowerCase();
+  $('sbtiName').textContent = `你是「${t.name}」`;
+  $('sbtiTagline').textContent = t.tagline;
+  const stateText = { happy: '账本状态不错', calm: '账本状态平静', anxious: '账本状态有点紧' }[t.state] || '';
+  $('sbtiTraits').innerHTML = (t.traits || []).map(x => `<span>${escapeHtml(x)}</span>`).join('')
+    + (stateText ? `<span class="sbti-state-tag">${escapeHtml(stateText)}</span>` : '');
+  const evidence = (data.evidence || []).slice(0, 3).join(' · ');
+  $('sbtiEvidence').textContent = evidence
+    ? `匹配度 ${data.similarity}%（距离 ${data.distance}/30，命中 ${data.exact}/15 维）· ${evidence}`
+    : '';
+  $('sbtiNote').textContent = data.note || '';
 }
 
 function renderMood(data) {
@@ -358,7 +490,7 @@ function renderMood(data) {
 
   const insight = $('moodInsight');
   if (data.insight && data.insight.text) {
-    insight.innerHTML = `<span class="lab-insight-icon">💡</span><span>${escapeHtml(data.insight.text)}</span>`;
+    insight.innerHTML = `<span class="lab-insight-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5.9 1.2.9 1.9V16h5.4v-.3c0-.7.3-1.4.9-1.9A6 6 0 0 0 12 3z"/></svg></span><span>${escapeHtml(data.insight.text)}</span>`;
     insight.classList.remove('hidden');
   } else {
     insight.classList.add('hidden');
@@ -503,7 +635,7 @@ function renderParallelChart() {
   const v = parallelValues();
   const base = parallelBase(v);
   if (!base) {
-    ctx.fillStyle = '#8b9099';
+    ctx.fillStyle = '#6F6862';
     ctx.font = '12px -apple-system,"Microsoft YaHei",sans-serif';
     ctx.fillText('还没有数据可以模拟', 8, 28);
     return;
@@ -513,8 +645,8 @@ function renderParallelChart() {
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
   const max = Math.max(1, calc.future);
-  ctx.strokeStyle = '#e8eaed';
-  ctx.fillStyle = '#8b9099';
+  ctx.strokeStyle = '#E1D7D7';
+  ctx.fillStyle = '#6F6862';
   ctx.font = '10px -apple-system,"Microsoft YaHei",sans-serif';
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
@@ -540,16 +672,16 @@ function renderParallelChart() {
     const baseY = pad.t + plotH;
     const hPrincipal = principal / max * plotH;
     const hGain = gain / max * plotH;
-    ctx.fillStyle = '#1e5687';
+    ctx.fillStyle = '#B73F42';
     ctx.fillRect(x, baseY - hPrincipal, barW, hPrincipal);
-    ctx.fillStyle = 'rgba(26,122,82,.5)';
+    ctx.fillStyle = 'rgba(85,122,87,.45)';
     ctx.fillRect(x, baseY - hPrincipal - hGain, barW, hGain);
     if (years <= 12 || year % Math.ceil(years / 10) === 0 || year === years) {
-      ctx.fillStyle = '#8b9099';
+      ctx.fillStyle = '#6F6862';
       ctx.fillText(String(year), x + barW / 2 - 3, h - 8);
     }
   }
-  ctx.fillStyle = '#8b9099';
+  ctx.fillStyle = '#6F6862';
   ctx.font = '10px -apple-system,"Microsoft YaHei",sans-serif';
 }
 
@@ -681,7 +813,7 @@ function celebrate() {
   const h = window.innerHeight;
   canvas.width = w;
   canvas.height = h;
-  const colors = ['#1e5687', '#1a7a52', '#c9a227', '#a83c3c', '#8b9198'];
+  const colors = ['#B73F42', '#557A57', '#B8862F', '#436C85', '#909399'];
   const parts = Array.from({ length: 70 }, () => ({
     x: w / 2 + (Math.random() - 0.5) * 160,
     y: h * 0.35,

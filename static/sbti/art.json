@@ -1,0 +1,413 @@
+{
+  "source": "https://raw.githubusercontent.com/serenakeyitan/sbti-wiki/main/images",
+  "author": "SBTI 原作者 B站 @蛆肉儿串儿",
+  "note": "仅本地缓存展示，版权归原作者所有",
+  "face_size": 256,
+  "types": {
+    "ATM-er": {
+      "face": "ATM-er.png",
+      "card": "ATM-er.webp",
+      "face_bytes": 34163,
+      "card_bytes": 10792,
+      "source_file": "ATM-er.png",
+      "source_bytes": 157119,
+      "crop": [
+        175,
+        307,
+        488,
+        683
+      ],
+      "opaque": false
+    },
+    "BOSS": {
+      "face": "BOSS.png",
+      "card": "BOSS.webp",
+      "face_bytes": 27774,
+      "card_bytes": 10912,
+      "source_file": "BOSS.png",
+      "source_bytes": 167151,
+      "crop": [
+        218,
+        315,
+        473,
+        728
+      ],
+      "opaque": false
+    },
+    "CTRL": {
+      "face": "CTRL.png",
+      "card": "CTRL.webp",
+      "face_bytes": 32695,
+      "card_bytes": 9502,
+      "source_file": "CTRL.png",
+      "source_bytes": 131414,
+      "crop": [
+        221,
+        340,
+        498,
+        690
+      ],
+      "opaque": false
+    },
+    "DEAD": {
+      "face": "DEAD.png",
+      "card": "DEAD.webp",
+      "face_bytes": 34321,
+      "card_bytes": 11894,
+      "source_file": "DEAD.png",
+      "source_bytes": 241648,
+      "crop": [
+        50,
+        345,
+        729,
+        734
+      ],
+      "opaque": false
+    },
+    "DRUNK": {
+      "face": "DRUNK.png",
+      "card": "DRUNK.webp",
+      "face_bytes": 39925,
+      "card_bytes": 11158,
+      "source_file": "DRUNK.png",
+      "source_bytes": 221369,
+      "crop": [
+        168,
+        305,
+        563,
+        738
+      ],
+      "opaque": false
+    },
+    "Dior-s": {
+      "face": "Dior-s.png",
+      "card": "Dior-s.webp",
+      "face_bytes": 24215,
+      "card_bytes": 12570,
+      "source_file": "Dior-s.jpg",
+      "source_bytes": 54221,
+      "crop": [
+        0,
+        395,
+        1024,
+        1009
+      ],
+      "opaque": true
+    },
+    "FAKE": {
+      "face": "FAKE.png",
+      "card": "FAKE.webp",
+      "face_bytes": 36603,
+      "card_bytes": 10146,
+      "source_file": "FAKE.png",
+      "source_bytes": 172477,
+      "crop": [
+        161,
+        263,
+        548,
+        748
+      ],
+      "opaque": false
+    },
+    "FUCK": {
+      "face": "FUCK.png",
+      "card": "FUCK.webp",
+      "face_bytes": 54054,
+      "card_bytes": 16256,
+      "source_file": "FUCK.png",
+      "source_bytes": 247246,
+      "crop": [
+        110,
+        262,
+        630,
+        728
+      ],
+      "opaque": false
+    },
+    "GOGO": {
+      "face": "GOGO.png",
+      "card": "GOGO.webp",
+      "face_bytes": 26623,
+      "card_bytes": 8852,
+      "source_file": "GOGO.png",
+      "source_bytes": 163936,
+      "crop": [
+        278,
+        358,
+        505,
+        727
+      ],
+      "opaque": false
+    },
+    "HHHH": {
+      "face": "HHHH.png",
+      "card": "HHHH.webp",
+      "face_bytes": 38253,
+      "card_bytes": 9672,
+      "source_file": "HHHH.png",
+      "source_bytes": 206282,
+      "crop": [
+        179,
+        304,
+        587,
+        742
+      ],
+      "opaque": false
+    },
+    "IMFW": {
+      "face": "IMFW.png",
+      "card": "IMFW.webp",
+      "face_bytes": 31193,
+      "card_bytes": 10862,
+      "source_file": "IMFW.png",
+      "source_bytes": 153028,
+      "crop": [
+        224,
+        358,
+        442,
+        718
+      ],
+      "opaque": false
+    },
+    "IMSB": {
+      "face": "IMSB.png",
+      "card": "IMSB.webp",
+      "face_bytes": 37022,
+      "card_bytes": 14422,
+      "source_file": "IMSB.png",
+      "source_bytes": 269351,
+      "crop": [
+        378,
+        350,
+        699,
+        752
+      ],
+      "opaque": false
+    },
+    "JOKE-R": {
+      "face": "JOKE-R.png",
+      "card": "JOKE-R.webp",
+      "face_bytes": 30828,
+      "card_bytes": 11098,
+      "source_file": "JOKE-R.jpg",
+      "source_bytes": 40206,
+      "crop": [
+        218,
+        401,
+        673,
+        1024
+      ],
+      "opaque": false
+    },
+    "LOVE-R": {
+      "face": "LOVE-R.png",
+      "card": "LOVE-R.webp",
+      "face_bytes": 34059,
+      "card_bytes": 13192,
+      "source_file": "LOVE-R.png",
+      "source_bytes": 195531,
+      "crop": [
+        208,
+        290,
+        532,
+        756
+      ],
+      "opaque": false
+    },
+    "MALO": {
+      "face": "MALO.png",
+      "card": "MALO.webp",
+      "face_bytes": 35736,
+      "card_bytes": 10782,
+      "source_file": "MALO.png",
+      "source_bytes": 138043,
+      "crop": [
+        185,
+        221,
+        526,
+        548
+      ],
+      "opaque": false
+    },
+    "MONK": {
+      "face": "MONK.png",
+      "card": "MONK.webp",
+      "face_bytes": 33833,
+      "card_bytes": 10966,
+      "source_file": "MONK.png",
+      "source_bytes": 188431,
+      "crop": [
+        237,
+        333,
+        481,
+        697
+      ],
+      "opaque": false
+    },
+    "MUM": {
+      "face": "MUM.png",
+      "card": "MUM.webp",
+      "face_bytes": 32883,
+      "card_bytes": 9802,
+      "source_file": "MUM.png",
+      "source_bytes": 136647,
+      "crop": [
+        231,
+        326,
+        493,
+        698
+      ],
+      "opaque": false
+    },
+    "OH-NO": {
+      "face": "OH-NO.png",
+      "card": "OH-NO.webp",
+      "face_bytes": 33894,
+      "card_bytes": 10958,
+      "source_file": "OH-NO.png",
+      "source_bytes": 207308,
+      "crop": [
+        56,
+        311,
+        630,
+        756
+      ],
+      "opaque": false
+    },
+    "OJBK": {
+      "face": "OJBK.png",
+      "card": "OJBK.webp",
+      "face_bytes": 27449,
+      "card_bytes": 9940,
+      "source_file": "OJBK.png",
+      "source_bytes": 133654,
+      "crop": [
+        132,
+        321,
+        436,
+        712
+      ],
+      "opaque": false
+    },
+    "POOR": {
+      "face": "POOR.png",
+      "card": "POOR.webp",
+      "face_bytes": 39182,
+      "card_bytes": 11844,
+      "source_file": "POOR.png",
+      "source_bytes": 189755,
+      "crop": [
+        149,
+        300,
+        564,
+        740
+      ],
+      "opaque": false
+    },
+    "SEXY": {
+      "face": "SEXY.png",
+      "card": "SEXY.webp",
+      "face_bytes": 26904,
+      "card_bytes": 9970,
+      "source_file": "SEXY.png",
+      "source_bytes": 165839,
+      "crop": [
+        211,
+        304,
+        456,
+        717
+      ],
+      "opaque": false
+    },
+    "SHIT": {
+      "face": "SHIT.png",
+      "card": "SHIT.webp",
+      "face_bytes": 34364,
+      "card_bytes": 9584,
+      "source_file": "SHIT.png",
+      "source_bytes": 186441,
+      "crop": [
+        236,
+        364,
+        535,
+        720
+      ],
+      "opaque": false
+    },
+    "SOLO": {
+      "face": "SOLO.png",
+      "card": "SOLO.webp",
+      "face_bytes": 31337,
+      "card_bytes": 9622,
+      "source_file": "SOLO.png",
+      "source_bytes": 140640,
+      "crop": [
+        213,
+        350,
+        490,
+        722
+      ],
+      "opaque": false
+    },
+    "THAN-K": {
+      "face": "THAN-K.png",
+      "card": "THAN-K.webp",
+      "face_bytes": 32016,
+      "card_bytes": 10674,
+      "source_file": "THAN-K.png",
+      "source_bytes": 145963,
+      "crop": [
+        200,
+        358,
+        470,
+        728
+      ],
+      "opaque": false
+    },
+    "THIN-K": {
+      "face": "THIN-K.png",
+      "card": "THIN-K.webp",
+      "face_bytes": 44437,
+      "card_bytes": 12660,
+      "source_file": "THIN-K.png",
+      "source_bytes": 233374,
+      "crop": [
+        0,
+        174,
+        605,
+        740
+      ],
+      "opaque": false
+    },
+    "WOC!": {
+      "face": "WOC.png",
+      "card": "WOC.webp",
+      "face_bytes": 40171,
+      "card_bytes": 10540,
+      "source_file": "WOC.png",
+      "source_bytes": 191351,
+      "crop": [
+        201,
+        345,
+        511,
+        748
+      ],
+      "opaque": false
+    },
+    "ZZZZ": {
+      "face": "ZZZZ.png",
+      "card": "ZZZZ.webp",
+      "face_bytes": 28531,
+      "card_bytes": 10580,
+      "source_file": "ZZZZ.png",
+      "source_bytes": 252388,
+      "crop": [
+        0,
+        352,
+        722,
+        746
+      ],
+      "opaque": false
+    }
+  }
+}

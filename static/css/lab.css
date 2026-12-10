@@ -3,7 +3,11 @@
    ============================================================ */
 
 .lab-tabs{margin-bottom:16px;height:36px}
-.lab-tabs button{padding:0 15px;font-size:13px}
+.lab-tabs button{padding:0 14px;font-size:13px;display:inline-flex;align-items:center;gap:6px}
+/* 统一的线性图标：24px 网格、2px 线宽、currentColor，跨平台不依赖 emoji */
+.lab-tabs svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto;opacity:.75}
+.lab-tabs button.active svg{opacity:1}
 .lab-panel{animation:lab-in .18s ease-out}
 @keyframes lab-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 
@@ -26,13 +30,13 @@
   padding:13px 14px;border:1px solid var(--line);border-radius:var(--radius);
   background:var(--surface);transition:border-color .15s,background .15s;
 }
-.cooling-card.is-ready{border-color:#b9cddd;background:#fbfdff}
+.cooling-card.is-ready{border-color:var(--line-2);background:var(--surface)}
 .cooling-ring{
   width:58px;height:58px;border-radius:50%;flex:0 0 auto;position:relative;
   display:grid;place-items:center;
-  background:conic-gradient(var(--accent) var(--p,0%), #edf0f3 0);
+  background:conic-gradient(var(--brand) var(--p,0%), var(--table-strip) 0);
 }
-.cooling-card.is-ready .cooling-ring{background:conic-gradient(var(--income) 100%, #edf0f3 0)}
+.cooling-card.is-ready .cooling-ring{background:conic-gradient(var(--income) 100%, var(--table-strip) 0)}
 .cooling-ring::before{content:'';position:absolute;inset:5px;border-radius:50%;background:var(--surface)}
 .cooling-ring > div{position:relative;text-align:center;line-height:1.05}
 .cooling-ring b{display:block;font-size:16px;font-variant-numeric:tabular-nums}
@@ -59,8 +63,8 @@
   display:inline-flex;align-items:center;justify-content:center;
   height:20px;padding:0 6px;border-radius:3px;font-size:10.5px;white-space:nowrap;
 }
-.cooling-history-badge.is-skipped{background:#edf6f1;color:var(--income)}
-.cooling-history-badge.is-bought{background:#f7efef;color:var(--expense)}
+.cooling-history-badge.is-skipped{background:rgba(85,122,87,.10);color:var(--income)}
+.cooling-history-badge.is-bought{background:#F8ECEC;color:var(--brand)}
 .cooling-history-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-2)}
 .cooling-history-amount{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
 .cooling-history-date{color:var(--text-3);font-size:11px;white-space:nowrap}
@@ -68,9 +72,11 @@
 /* ---------- 情绪账本 ---------- */
 .lab-insight{
   display:flex;align-items:flex-start;gap:9px;padding:12px 15px;
-  border-color:#e8dfc7;background:#fcf9f0;color:#6b5518;font-size:12.5px;line-height:1.7;
+  border-color:#E6D3AC;background:#FBF6E9;color:#6F5518;font-size:12.5px;line-height:1.7;
 }
-.lab-insight-icon{font-size:15px;line-height:1.4}
+.lab-insight-icon{flex:0 0 auto;width:16px;height:16px;line-height:0;color:var(--warn)}
+.lab-insight-icon svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round}
 .impulse-big{font-size:28px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-bottom:12px}
 .impulse-line{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--line);font-size:12.5px;color:var(--text-2)}
 .impulse-line b{color:var(--text);font-weight:600;white-space:nowrap}
@@ -83,11 +89,11 @@
   position:relative;min-height:54px;border:1px solid var(--line);border-radius:4px;
   background:var(--surface);padding:4px 5px;overflow:hidden;
 }
-.mood-day.level-1{background:#f4f7fa}
-.mood-day.level-2{background:#e9eff5}
-.mood-day.level-3{background:#dbe7f1}
-.mood-day.level-4{background:#cadceb}
-.mood-day.is-empty{background:var(--surface-2);border-color:#eef0f2}
+.mood-day.level-1{background:#F8ECEC}
+.mood-day.level-2{background:#F1D9D9}
+.mood-day.level-3{background:#E9C5C6}
+.mood-day.level-4{background:#DB9FA1}
+.mood-day.is-empty{background:var(--surface-2);border-color:var(--line)}
 .mood-day.is-blank{border:0;background:none;min-height:0}
 .mood-day-num{display:block;color:var(--text-3);font-size:9.5px;font-variant-numeric:tabular-nums}
 .mood-day-emoji{display:block;text-align:center;font-size:18px;line-height:1.5;margin-top:1px}
@@ -114,15 +120,36 @@
   pointer-events:none;z-index:90;
 }
 
-/* ---------- 金钱动物 ---------- */
-.animal-panel{display:flex;align-items:center;gap:18px;padding:18px 20px;background:var(--accent-soft);border-color:#d8e4ef}
-.animal-emoji{font-size:44px;line-height:1;flex:0 0 auto}
-.animal-body{min-width:0}
-.animal-name{font-size:15px;font-weight:600}
-.animal-tagline{margin-top:3px;color:var(--text-2);font-size:12.5px}
-.animal-traits{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
-.animal-traits span{padding:2px 7px;border-radius:999px;background:var(--surface);border:1px solid #d8e4ef;color:var(--text-2);font-size:11px}
-.animal-evidence{margin-top:7px;font-size:11px}
+/* ---------- SBTI 人格 ---------- */
+.sbti-panel{
+  display:flex;align-items:flex-start;gap:18px;padding:18px 20px;
+  background:var(--accent-soft);border-color:var(--hover);
+  border-radius:var(--card-radius);box-shadow:var(--shadow-1);
+}
+/* 人格资产是官方角色图：正方形、等比缩放，基线不随字体漂移 */
+.sbti-emblem{flex:0 0 auto;width:96px;height:96px;line-height:0}
+.sbti-art{display:block;width:100%;height:100%;object-fit:contain}
+.sbti-body{min-width:0;flex:1}
+.sbti-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.sbti-code{
+  padding:1px 7px;border-radius:4px;background:rgba(183,63,66,.10);
+  color:var(--brand);font-size:11px;font-weight:600;letter-spacing:.04em;
+}
+.sbti-rarity{padding:1px 7px;border-radius:999px;border:1px solid var(--hover);color:var(--text-muted);font-size:10.5px}
+.sbti-rarity:empty{display:none}
+.sbti-rarity.is-ssr{background:rgba(201,150,58,.14);border-color:rgba(201,150,58,.4);color:#8a6a1f}
+.sbti-rarity.is-sr{background:rgba(122,90,160,.12);border-color:rgba(122,90,160,.35);color:#5c4a80}
+.sbti-rarity.is-r{background:rgba(79,127,163,.12);border-color:rgba(79,127,163,.32);color:#3f688a}
+.sbti-name{margin-top:5px;font-size:15px;font-weight:600}
+.sbti-tagline{margin-top:3px;color:var(--text-2);font-size:12.5px}
+.sbti-traits{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.sbti-traits span{padding:2px 7px;border-radius:999px;background:var(--surface);border:1px solid var(--hover);color:var(--text-muted);font-size:11px}
+.sbti-traits .sbti-state-tag{background:var(--accent-soft);border-color:#EBC9C9;color:var(--brand)}
+.sbti-evidence{margin-top:7px;font-size:11px;line-height:1.7}
+.sbti-note{margin-top:4px;color:var(--text-3);font-size:11px;line-height:1.7}
+.sbti-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.sbti-actions .btn{height:28px;padding:0 10px;font-size:12px}
+.sbti-disclaimer{margin:10px 0 0;color:var(--text-3);font-size:11px;line-height:1.7}
 
 /* ---------- 无支出挑战 ---------- */
 .challenge-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -132,8 +159,8 @@
 .challenge-top strong{font-size:13px}
 .challenge-meta{margin-top:3px;color:var(--text-3);font-size:11px}
 .challenge-badge{height:20px;padding:0 7px;border-radius:3px;background:var(--surface-2);color:var(--text-3);font-size:10.5px;line-height:20px;white-space:nowrap}
-.challenge-badge.is-active{background:#edf6f1;color:var(--income)}
-.challenge-badge.is-done{background:#eef3f8;color:var(--accent)}
+.challenge-badge.is-active{background:rgba(85,122,87,.10);color:var(--income)}
+.challenge-badge.is-done{background:var(--accent-soft);color:var(--accent)}
 .challenge-stats{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;color:var(--text-2);font-size:11.5px}
 .challenge-stats b{color:var(--text);font-variant-numeric:tabular-nums}
 .challenge-bar{margin-top:9px}
@@ -148,11 +175,11 @@
   display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:13px;align-items:center;
   padding:15px 16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);
 }
-.capsule-card.is-ready{border-color:#b9cddd;background:#fbfdff}
+.capsule-card.is-ready{border-color:var(--line-2);background:var(--surface)}
 .capsule-card.is-opened{background:var(--surface-2)}
 .capsule-icon{font-size:26px;width:44px;height:44px;display:grid;place-items:center;border-radius:50%;background:var(--surface-2);flex:0 0 auto}
-.capsule-card.is-ready .capsule-icon{background:#eef3f8}
-.capsule-card.is-opened .capsule-icon{background:#edf6f1}
+.capsule-card.is-ready .capsule-icon{background:var(--accent-soft)}
+.capsule-card.is-opened .capsule-icon{background:rgba(85,122,87,.10)}
 .capsule-body{min-width:0}
 .capsule-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .capsule-top strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -161,7 +188,7 @@
 .capsule-dates{margin-top:5px;color:var(--text-3);font-size:11px}
 .capsule-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .capsule-view-body{font-size:13px;line-height:1.9;color:var(--text-2)}
-.capsule-letter{padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius-sm);background:#fcfcfd;white-space:normal;line-height:1.95}
+.capsule-letter{padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius-control);background:var(--surface);white-space:normal;line-height:1.95}
 .capsule-compare{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
 .capsule-compare-title{font-weight:600;font-size:12.5px;color:var(--text);margin-bottom:6px}
 .capsule-compare-row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
@@ -183,9 +210,103 @@
   .parallel-grid{grid-template-columns:1fr}
   .mood-calendar{min-width:360px}
   .mood-day{min-height:48px}
-  .animal-panel{align-items:flex-start;gap:12px;padding:15px}
-  .animal-emoji{font-size:36px}
+  .sbti-panel{align-items:flex-start;gap:12px;padding:15px}
+  .sbti-emblem{width:72px;height:72px}
   .capsule-card{grid-template-columns:auto minmax(0,1fr)}
   .capsule-actions{grid-column:1/-1;justify-content:flex-start;padding-left:57px}
   .capsule-preview{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+}
+
+/* ---------- SBTI 人格图鉴 ---------- */
+.modal-gallery{width:min(960px,100%)}
+/* 27 型列表较长：让网格自己在弹窗里滚动，标题栏始终可见 */
+.sbti-gallery{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;
+  max-height:max(240px, calc(100vh - 170px));overflow-y:auto;padding-right:4px;
+}
+.sbti-card{
+  display:flex;flex-direction:column;gap:6px;min-width:0;
+  padding:14px 14px 12px;border:1px solid var(--line);border-radius:12px;
+  background:var(--surface);transition:border-color .15s,background .15s;
+  cursor:pointer;
+}
+.sbti-card:hover{border-color:var(--line-2)}
+.sbti-card:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.sbti-card.is-current{border-color:var(--brand);background:rgba(183,63,66,.06)}
+.sbti-card-art{width:76px;height:76px;align-self:center;line-height:0}
+.sbti-card-art img,.sbti-card-art svg{display:block;width:76px;height:76px;object-fit:contain}
+.sbti-card-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.sbti-card-head h4{margin:0;font-size:13.5px;font-weight:600;color:var(--text)}
+.sbti-card-code{color:var(--text-3);font-size:10.5px;font-weight:500;letter-spacing:.03em}
+.sbti-badge{
+  flex:0 0 auto;padding:0 6px;border-radius:999px;line-height:17px;
+  background:rgba(183,63,66,.12);color:var(--brand);font-size:10.5px;font-weight:500;
+}
+.sbti-card-tagline{margin:0;font-size:11.5px;color:var(--text-muted);line-height:1.6}
+.sbti-card-traits{
+  margin:2px 0 0;padding:0;list-style:none;
+  display:flex;flex-direction:column;gap:2px;
+  font-size:11px;color:var(--text-3);line-height:1.6;
+}
+.sbti-card-traits li{padding-left:9px;position:relative}
+.sbti-card-traits li::before{content:'';position:absolute;left:0;top:7px;width:3px;height:3px;border-radius:50%;background:var(--line-2)}
+.sbti-card-rule{
+  margin:6px 0 0;padding-top:7px;border-top:1px dashed var(--line);
+  font-size:10.5px;color:var(--text-3);line-height:1.5;margin-top:auto;
+  word-break:break-all;
+}
+
+/* ---------- SBTI 15 维明细 ---------- */
+.sbti-detail{font-size:12.5px;max-height:min(70vh,620px);overflow:auto;padding-right:4px}
+.sbti-detail-lead{
+  padding:11px 13px;border:1px solid var(--line);border-radius:var(--radius-sm);
+  background:var(--surface-2);color:var(--text-2);font-size:12px;line-height:1.8;
+}
+.sbti-detail-lead b{color:var(--text);font-variant-numeric:tabular-nums}
+.sbti-model{margin-top:10px}
+.sbti-model-row{display:flex;align-items:center;gap:10px;margin-top:7px}
+.sbti-model-name{flex:0 0 auto;width:104px;font-size:12px;color:var(--text-2)}
+.sbti-model-track{flex:1;height:6px;border-radius:999px;background:var(--surface-2);overflow:hidden}
+.sbti-model-fill{display:block;height:100%;border-radius:999px;background:var(--brand)}
+.sbti-model-score{flex:0 0 auto;width:38px;text-align:right;font-size:11.5px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.sbti-dim-group{margin-top:16px}
+.sbti-dim-group h4{margin:0 0 4px;font-size:12.5px;font-weight:600;color:var(--text)}
+.sbti-dim-group h4 span{color:var(--text-3);font-weight:400;font-size:11px;margin-left:6px}
+.sbti-dim{
+  display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;
+  padding:8px 0;border-bottom:1px dashed var(--line);
+}
+.sbti-dim:last-child{border-bottom:0}
+.sbti-dim-key{font-size:11px;font-weight:600;color:var(--text-3);letter-spacing:.02em}
+.sbti-dim-main{min-width:0}
+.sbti-dim-name{font-size:12.5px;color:var(--text)}
+.sbti-dim-name em{font-style:normal;color:var(--text-3);font-size:11px;margin-left:6px}
+.sbti-dim-evidence{margin-top:2px;color:var(--text-3);font-size:11px;line-height:1.6}
+.sbti-dim-level{
+  flex:0 0 auto;padding:1px 8px;border-radius:4px;font-size:11px;font-weight:600;
+  background:var(--surface-2);color:var(--text-2);
+}
+.sbti-dim-level.is-H{background:rgba(85,122,87,.12);color:var(--income)}
+.sbti-dim-level.is-M{background:var(--surface-2);color:var(--text-muted)}
+.sbti-dim-level.is-L{background:rgba(183,63,66,.10);color:var(--brand)}
+.sbti-dim.is-weak{opacity:.7}
+.sbti-detail-foot{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);color:var(--text-3);font-size:11px;line-height:1.8}
+
+@media(max-width:860px){
+  .sbti-gallery{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:480px){
+  .sbti-gallery{grid-template-columns:minmax(0,1fr)}
+  .sbti-card-art,.sbti-card-art img,.sbti-card-art svg{width:64px;height:64px}
+  .sbti-model-name{width:82px;font-size:11.5px}
+}
+
+/* ---------- SBTI 官方结果卡 ---------- */
+.modal-card-view{width:min(560px,100%)}
+.sbti-card-view{
+  display:block;width:100%;height:auto;border-radius:var(--radius-sm);
+  border:1px solid var(--line);background:var(--surface-2);
+}
+.sbti-card-credit{
+  margin:10px 0 0;color:var(--text-3);font-size:11px;line-height:1.7;
 }

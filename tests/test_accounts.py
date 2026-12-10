@@ -296,10 +296,11 @@ class AccountApiTest(unittest.TestCase):
         yesterday = today - timedelta(days=1)
         self.add_expense(None, 10, today.isoformat())
         self.add_expense(None, 20, yesterday.isoformat())
-        rows = self.client.get(f'/api/transactions?day={today.isoformat()}').get_json()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['tx_date'], today.isoformat())
-        self.assertAlmostEqual(rows[0]['amount'], 10)
+        data = self.client.get(f'/api/transactions?day={today.isoformat()}').get_json()
+        self.assertEqual(len(data['items']), 1)
+        self.assertEqual(data['total'], 1)
+        self.assertEqual(data['items'][0]['tx_date'], today.isoformat())
+        self.assertAlmostEqual(data['items'][0]['amount'], 10)
 
     def test_stats_day_view_filters_totals_and_categories(self):
         today = date.today()
@@ -459,7 +460,7 @@ class AccountApiTest(unittest.TestCase):
     def test_transaction_mood_and_impulse_roundtrip(self):
         aid = self.create_account()
         tid = self.add_expense(aid, 42, mood='tired', impulse=1)
-        row = next(t for t in self.client.get('/api/transactions').get_json() if t['id'] == tid)
+        row = next(t for t in self.client.get('/api/transactions').get_json()['items'] if t['id'] == tid)
         self.assertEqual(row['mood'], 'tired')
         self.assertEqual(row['impulse'], 1)
 
@@ -468,9 +469,33 @@ class AccountApiTest(unittest.TestCase):
             'tx_date': date.today().isoformat(), 'note': '', 'mood': 'calm', 'impulse': 0,
         })
         self.assertEqual(res.status_code, 200, res.get_json())
-        row = next(t for t in self.client.get('/api/transactions').get_json() if t['id'] == tid)
+        row = next(t for t in self.client.get('/api/transactions').get_json()['items'] if t['id'] == tid)
         self.assertEqual(row['mood'], 'calm')
         self.assertEqual(row['impulse'], 0)
+
+    def test_transaction_exposes_created_at_to_the_second(self):
+        """账单要能看到创建时间：精确到秒，且按 APP_TZ 换算过（不是原样 UTC）。"""
+        tid = self.add_expense(None, 12.5)
+        row = next(t for t in self.client.get('/api/transactions').get_json()['items']
+                   if t['id'] == tid)
+        local = row['created_at_local']
+        self.assertRegex(local, r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$')
+
+        # 用「偏移量」断言，不依赖跑测试那台机器的时区
+        raw = datetime.strptime(row['created_at'], '%Y-%m-%d %H:%M:%S')
+        shown = datetime.strptime(local, '%Y-%m-%d %H:%M:%S')
+        self.assertEqual((shown - raw).total_seconds(), 8 * 3600,
+                         f'created_at_local 应为 UTC+8，实际 {local}')
+
+    def test_created_at_conversion_is_deterministic(self):
+        """换算结果不能取决于进程时区：容器是 UTC、开发机是 +8，都应该给同一答案。"""
+        self.assertEqual(self.m.created_at_local('2026-12-09 07:15:21'),
+                         '2026-12-09 15:15:21')
+
+    def test_created_at_parser_never_drops_data(self):
+        m = self.m
+        self.assertEqual(m.created_at_local(''), '')
+        self.assertEqual(m.created_at_local('not-a-time'), 'not-a-time')
 
     def test_invalid_mood_is_rejected(self):
         res = self.client.post('/api/transactions', json={
@@ -556,7 +581,7 @@ class AccountApiTest(unittest.TestCase):
         self.assertEqual(item['status'], 'bought')
         self.assertIsNotNone(item['transaction_id'])
         self.assertAlmostEqual(self.get_account(aid)['balance'], 700)
-        self.assertEqual(self.client.get('/api/transactions').get_json()[0]['note'], '耳机')
+        self.assertEqual(self.client.get('/api/transactions').get_json()['items'][0]['note'], '耳机')
 
         res = self.client.post(f'/api/lab/cooling/{item_id}/decide', json={'decision': 'skipped'})
         self.assertEqual(res.status_code, 400)
@@ -648,26 +673,79 @@ class AccountApiTest(unittest.TestCase):
             'end_date': (date.today() - timedelta(days=1)).isoformat()})
         self.assertEqual(res.status_code, 400)
 
-    # ---------- 金钱动物 / 盲盒 ----------
-    def test_money_animal_classifies(self):
-        self.add_expense(None, 300, category='购物')
+    # ---------- SBTI 人格 / 盲盒 ----------
+    def test_sbti_match_is_exact_for_its_own_pattern(self):
+        """模式串与某个标准型完全一致时，距离 0、相似度 100%。"""
+        dims = [{'value': v} for v in self.m.sbti_pattern_vector('HHH-HMH-MHH-HHH-MHM')]
+        ranked = self.m.sbti_match(dims)
+        self.assertEqual(ranked[0]['code'], 'CTRL')
+        self.assertEqual(ranked[0]['distance'], 0)
+        self.assertEqual(ranked[0]['exact'], 15)
+        self.assertEqual(ranked[0]['similarity'], 100)
+
+    def test_sbti_similarity_uses_original_manhattan_rule(self):
+        """相似度 = (1 - 距离 / 30) × 100，且距离 > 12 时低于 60% 兜底线。"""
+        self.assertEqual(self.m.SBTI_MAX_DISTANCE, 30)
+        self.assertEqual(self.m.SBTI_FALLBACK_SIMILARITY, 60)
+        dims = [{'value': v} for v in self.m.sbti_pattern_vector('HHH-HMH-MHH-HHH-MHM')]
+        dims[0]['value'] = 1                      # 一维从 H 拉到 L，距离 +2
+        best = self.m.sbti_match(dims)[0]
+        self.assertEqual(best['distance'], 2)
+        self.assertEqual(best['similarity'], round((1 - 2 / 30) * 100))
+
+    def test_sbti_impulse_rate_drives_decision_style(self):
+        """冲动消费占支出 75% → Ac2（决策风格）必须落到 L。"""
+        self.add_expense(None, 300, category='购物', impulse=1)
         self.add_expense(None, 100, category='餐饮')
-        data = self.client.get('/api/lab/animal').get_json()
-        self.assertEqual(data['animal']['key'], 'squirrel')
-        self.assertIn('购物', data['evidence'][0])
+        data = self.client.get('/api/lab/sbti').get_json()
+        ac2 = next(d for d in data['dimensions'] if d['key'] == 'Ac2')
+        self.assertEqual(ac2['level'], 'L')
+        self.assertIn('冲动消费', ac2['evidence'])
 
-    def test_money_animal_empty_defaults_to_cat(self):
-        data = self.client.get('/api/lab/animal').get_json()
-        self.assertEqual(data['animal']['key'], 'cat')
-        self.assertIn('还没有足够', data['evidence'][0])
+    def test_sbti_empty_ledger_refuses_to_judge(self):
+        """空账本不能凭空判定人格，但要如实给出「证据不足」的维度。"""
+        data = self.client.get('/api/lab/sbti').get_json()
+        self.assertFalse(data['ready'])
+        self.assertIsNone(data['type'])
+        self.assertEqual(len(data['dimensions']), 15)
+        self.assertEqual(len(data['types']), 27)
+        weak = [d for d in data['dimensions'] if not d['enough']]
+        self.assertTrue(weak, '空账本应当有证据不足的维度')
 
-    def test_blindbox_returns_old_transaction(self):
+    def test_sbti_old_animal_endpoint_is_gone(self):
+        self.assertEqual(self.client.get('/api/lab/animal').status_code, 404)
+
+    def test_blindbox_never_fakes_history_with_recent_record(self):
+        """没有往年同月同日记录时必须是空状态，不能拿最近一笔冒充历史。"""
         self.assertFalse(self.client.get('/api/lab/blindbox').get_json()['found'])
         self.add_expense(None, 12, (date.today() - timedelta(days=8)).isoformat())
         data = self.client.get('/api/lab/blindbox').get_json()
-        self.assertTrue(data['found'])
-        self.assertEqual(data['transaction']['amount'], 12)
-        self.assertIn('days_ago', data)
+        self.assertFalse(data['found'])
+        self.assertEqual(data['mode'], 'empty')
+        self.assertNotIn('transaction', data)
+
+    def test_blindbox_matches_same_month_day_in_past_year(self):
+        today = date.today()
+        past = today.replace(year=today.year - 1).isoformat()
+        self.add_expense(None, 88, past)
+        # 另一天的记录不应被选中
+        self.add_expense(None, 9, (today - timedelta(days=1)).isoformat())
+        data = self.client.get('/api/lab/blindbox').get_json()
+        self.assertTrue(data['found'], data)
+        self.assertEqual(data['mode'], 'history')
+        self.assertEqual(data['transaction']['amount'], 88)
+        self.assertEqual(data['year'], today.year - 1)
+        self.assertEqual(data['years_ago'], 1)
+        self.assertEqual(data['source_date'][5:], today.strftime('%m-%d'))
+
+    def test_blindbox_has_no_recent_fallback(self):
+        """「看看最近一笔」已移除：带 mode 参数也不会拿最近一笔冒充当天的历史。"""
+        today = date.today()
+        self.add_expense(None, 33, (today - timedelta(days=3)).isoformat())
+        self.assertEqual(self.client.get('/api/lab/blindbox').get_json()['mode'], 'empty')
+        data = self.client.get('/api/lab/blindbox?mode=recent').get_json()
+        self.assertFalse(data['found'])
+        self.assertNotIn('transaction', data)
 
     # ---------- AI 管家 Prompt ----------
     def test_roast_prompt_contains_data(self):
@@ -681,7 +759,7 @@ class AccountApiTest(unittest.TestCase):
         self.assertIn('本月审判', prompt)
         self.assertIn('餐饮', prompt)
         self.assertIn('66.00', prompt)
-        self.assertIn('本吐槽由本地模型生成', prompt)
+        self.assertNotIn('本地模型', prompt)
 
     def test_roast_invalid_month_rejected(self):
         res = self.client.post('/api/roast', json={'month': 'bad'})

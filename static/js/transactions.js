@@ -1,8 +1,37 @@
 let txList = [];
 let txMeta = { expense_categories: [], income_categories: [], accounts: [], moods: [] };
 let txPeriod = 'month';
+let txPage = 1;
+let txPageSize = 20;
+let txPages = 0;
+let txTotal = 0;
+let txSearchTimer = null;
 
 const byId = id => document.getElementById(id);
+
+/* 用本地时间做日期加减，避免 toISOString 的 UTC 偏移导致跨天跨月差一天 */
+function txAddDays(iso, delta) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + delta);
+  const p = n => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`;
+}
+
+function txAddMonths(ym, delta) {
+  const [y, m] = ym.split('-').map(Number);
+  const dt = new Date(y, m - 1 + delta, 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function txShiftPeriod(delta) {
+  if (txPeriod === 'day') {
+    byId('txDay').value = txAddDays(byId('txDay').value || dateToday(), delta);
+  } else {
+    byId('txMonth').value = txAddMonths(byId('txMonth').value || currentMonth(), delta);
+  }
+  txPage = 1;
+  loadTransactions();
+}
 
 function txPeriodValue(period) {
   return period === 'day'
@@ -21,6 +50,38 @@ function txPeriodParams() {
   return params;
 }
 
+/* 筛选条件写进 URL：刷新、分享、前进后退都能恢复同一个视图 */
+function txSyncUrl() {
+  const params = new URLSearchParams();
+  params.set('period', txPeriod);
+  if (txPeriod === 'day') params.set('day', txPeriodValue('day'));
+  else params.set('month', txPeriodValue('month'));
+  if (byId('txKind').value) params.set('kind', byId('txKind').value);
+  if (byId('txSearch').value.trim()) params.set('search', byId('txSearch').value.trim());
+  params.set('page', String(txPage));
+  params.set('page_size', String(txPageSize));
+  try {
+    history.replaceState(null, '', location.pathname + '?' + params.toString());
+  } catch (e) { /* 某些环境下 replaceState 不可用，忽略即可 */ }
+}
+
+function txReadUrl() {
+  const params = new URLSearchParams(location.search);
+  if (!params.toString()) return;
+  if (params.get('period') === 'day') {
+    txPeriod = 'day';
+    if (params.get('day')) byId('txDay').value = params.get('day');
+  } else if (params.get('month')) {
+    byId('txMonth').value = params.get('month');
+  }
+  if (params.get('kind')) byId('txKind').value = params.get('kind');
+  if (params.get('search')) byId('txSearch').value = params.get('search');
+  const size = Number(params.get('page_size'));
+  if ([10, 20, 50, 100].includes(size)) txPageSize = size;
+  const page = Number(params.get('page'));
+  if (page > 0) txPage = page;
+}
+
 async function initTransactions() {
   txMeta = await api('/api/meta');
   byId('txMonth').value = currentMonth();
@@ -30,15 +91,35 @@ async function initTransactions() {
   let saved = 'month';
   try { saved = localStorage.getItem('ledger.transactions.period') || 'month'; } catch (e) {}
   setTxPeriod(saved === 'day' ? 'day' : 'month', false);
+  txReadUrl();
+  byId('txPageSize').value = String(txPageSize);
 
   byId('txPeriodSwitch').addEventListener('click', e => {
     const btn = e.target.closest('button[data-period]');
-    if (btn) setTxPeriod(btn.dataset.period);
+    if (!btn || btn.dataset.period === txPeriod) return;
+    txPage = 1;
+    setTxPeriod(btn.dataset.period);
   });
-  byId('txMonth').addEventListener('change', loadTransactions);
-  byId('txDay').addEventListener('change', loadTransactions);
-  byId('txKind').addEventListener('change', loadTransactions);
-  byId('txSearch').addEventListener('input', loadTransactions);
+  byId('txMonth').addEventListener('change', () => { txPage = 1; loadTransactions(); });
+  byId('txDay').addEventListener('change', () => { txPage = 1; loadTransactions(); });
+  byId('txPrevPeriod').addEventListener('click', () => txShiftPeriod(-1));
+  byId('txNextPeriod').addEventListener('click', () => txShiftPeriod(1));
+  byId('txKind').addEventListener('change', () => { txPage = 1; loadTransactions(); });
+  byId('txSearch').addEventListener('input', () => {
+    clearTimeout(txSearchTimer);
+    txSearchTimer = setTimeout(() => { txPage = 1; loadTransactions(); }, 300);
+  });
+  byId('txPageSize').addEventListener('change', () => {
+    txPageSize = Number(byId('txPageSize').value) || 20;
+    txPage = 1;
+    loadTransactions();
+  });
+  byId('txPrev').addEventListener('click', () => txGotoPage(txPage - 1));
+  byId('txNext').addEventListener('click', () => txGotoPage(txPage + 1));
+  byId('txPages').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-page]');
+    if (btn) txGotoPage(Number(btn.dataset.page));
+  });
   byId('txType').addEventListener('change', fillTxCategories);
   byId('txForm').addEventListener('submit', saveTx);
   byId('txMoodChips').addEventListener('click', e => {
@@ -50,7 +131,17 @@ async function initTransactions() {
   fillTxAccounts();
   fillTxCategories();
   fillTxMoods();
+  syncTxPeriodUi();
   await loadTransactions();
+}
+
+function txGotoPage(page) {
+  if (!txPages) return;
+  const target = Math.min(Math.max(1, page), txPages);
+  if (target === txPage) return;
+  txPage = target;
+  loadTransactions();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function fillTxMoods() {
@@ -73,16 +164,25 @@ function syncMoodChips() {
   });
 }
 
-function setTxPeriod(period, reload = true) {
-  txPeriod = period === 'day' ? 'day' : 'month';
-  try { localStorage.setItem('ledger.transactions.period', txPeriod); } catch (e) {}
-
+function syncTxPeriodUi() {
   document.querySelectorAll('#txPeriodSwitch button[data-period]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.period === txPeriod);
   });
   byId('txMonth').classList.toggle('hidden', txPeriod !== 'month');
   byId('txDay').classList.toggle('hidden', txPeriod !== 'day');
+  const prevLabel = txPeriod === 'day' ? '上一天' : '上一月';
+  const nextLabel = txPeriod === 'day' ? '下一天' : '下一月';
+  byId('txPrevPeriod').title = prevLabel;
+  byId('txPrevPeriod').setAttribute('aria-label', prevLabel);
+  byId('txNextPeriod').title = nextLabel;
+  byId('txNextPeriod').setAttribute('aria-label', nextLabel);
+}
+
+function setTxPeriod(period, reload = true) {
+  txPeriod = period === 'day' ? 'day' : 'month';
+  try { localStorage.setItem('ledger.transactions.period', txPeriod); } catch (e) {}
   if (txPeriod === 'day' && !byId('txDay').value) byId('txDay').value = dateToday();
+  syncTxPeriodUi();
   if (reload) loadTransactions();
 }
 
@@ -100,7 +200,13 @@ function fillTxAccounts() {
 async function loadTransactions() {
   try {
     const params = txPeriodParams();
-    txList = await api('/api/transactions?' + params.toString());
+    params.set('page', String(txPage));
+    params.set('page_size', String(txPageSize));
+    const data = await api('/api/transactions?' + params.toString());
+    txList = data.items || [];
+    txTotal = data.total || 0;
+    txPages = data.pages || 0;
+    if (data.page && data.page !== txPage) txPage = data.page;
 
     const exportParams = new URLSearchParams();
     if (txPeriod === 'day') exportParams.set('day', txPeriodValue('day'));
@@ -108,16 +214,38 @@ async function loadTransactions() {
     if (byId('txKind').value) exportParams.set('kind', byId('txKind').value);
     byId('txExport').href = '/api/export?' + exportParams.toString();
 
-    renderTransactions();
+    renderTransactions(data);
+    txSyncUrl();
   } catch (e) {
     alert(e.message);
   }
 }
 
-function renderTransactions() {
+function txPageButtons(page, pages) {
+  const out = [];
+  const add = (p, label, active) => out.push(
+    `<button type="button" class="tx-page${active ? ' active' : ''}" data-page="${p}"` +
+    `${active ? ' aria-current="page"' : ''}>${escapeHtml(String(label))}</button>`);
+  if (pages <= 7) {
+    for (let p = 1; p <= pages; p++) add(p, p, p === page);
+    return out.join('');
+  }
+  add(1, 1, page === 1);
+  if (page > 3) out.push('<span class="tx-gap">…</span>');
+  for (let p = Math.max(2, page - 1); p <= Math.min(pages - 1, page + 1); p++) add(p, p, p === page);
+  if (page < pages - 2) out.push('<span class="tx-gap">…</span>');
+  add(pages, pages, page === pages);
+  return out.join('');
+}
+
+function renderTransactions(data) {
   const body = byId('txRows');
-  byId('txEmpty').classList.toggle('hidden', txList.length > 0);
-  byId('txEmpty').textContent = txPeriod === 'day' ? '当日没有账单记录' : '本月没有账单记录';
+  const empty = byId('txEmpty');
+  empty.classList.toggle('hidden', txTotal > 0);
+  const filtered = !!(byId('txKind').value || byId('txSearch').value.trim());
+  empty.textContent = filtered
+    ? '没有符合当前筛选条件的账单，试试放宽条件'
+    : (txPeriod === 'day' ? '当日没有账单记录' : '本月没有账单记录');
 
   body.innerHTML = txList.map(t => {
     const mood = (txMeta.moods || []).find(m => m.key === t.mood);
@@ -130,14 +258,25 @@ function renderTransactions() {
     <td class="${t.kind === 'income' ? 'green' : 'red'}">${t.kind === 'income' ? '+' : '-'}${money(t.amount)}</td>
     <td>${escapeHtml(t.bank ? t.bank + ' · ' + t.card_name : (t.account || '—'))}</td>
     <td>${escapeHtml(t.note || '')}</td>
-    <td><button class="btn btn-secondary" onclick="editTx(${t.id})">编辑</button> <button class="btn btn-danger" onclick="deleteTx(${t.id})">删除</button></td>
+    <td class="tx-time" title="创建于本地时间">${escapeHtml(t.created_at_local || '—')}</td>
+    <td><div class="td-actions">
+      <button class="icon-btn is-func" title="编辑账单" aria-label="编辑账单" onclick="editTx(${t.id})">${ACT_ICON.edit}</button>
+      <button class="icon-btn is-danger" title="删除账单" aria-label="删除账单" onclick="deleteTx(${t.id})">${ACT_ICON.del}</button>
+    </div></td>
   </tr>`;
   }).join('');
 
-  const income = txList.reduce((sum, t) => sum + (t.kind === 'income' ? Number(t.amount) : 0), 0);
-  const expense = txList.reduce((sum, t) => sum + (t.kind === 'expense' ? Number(t.amount) : 0), 0);
   byId('txSummary').textContent =
-    `${txPeriod === 'day' ? '当日' : '本月'} · ${txList.length} 笔 · 收入 ${money(income)} · 支出 ${money(expense)} · 结余 ${money(income - expense)}`;
+    `${txPeriod === 'day' ? '当日' : '本月'} · 共 ${txTotal} 笔 · 收入 ${money(data.income)} · 支出 ${money(data.expense)} · 结余 ${money(data.income - data.expense)}`;
+
+  const pager = byId('txPager');
+  pager.classList.toggle('hidden', txTotal === 0);
+  byId('txPageInfo').textContent = txTotal
+    ? `第 ${txPage} / ${txPages} 页 · 本页 ${txList.length} 条 · 共 ${txTotal} 条`
+    : '';
+  byId('txPages').innerHTML = txTotal ? txPageButtons(txPage, txPages) : '';
+  byId('txPrev').disabled = txPage <= 1;
+  byId('txNext').disabled = txPage >= txPages;
 }
 
 function openTxForm(t = null) {
@@ -182,6 +321,7 @@ async function saveTx(e) {
     // 保存后把筛选切到这笔账单所属的日期 / 月份，避免"保存后看不见"
     if (txPeriod === 'day') byId('txDay').value = d.tx_date;
     else byId('txMonth').value = d.tx_date.slice(0, 7);
+    txPage = 1;
     await loadTransactions();
   } catch (err) {
     alert(err.message);

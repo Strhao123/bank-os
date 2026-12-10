@@ -1,12 +1,9 @@
-{% extends 'base.html' %}{% block title %}财务总览{% endblock %}{% block page_heading %}财务总览{% endblock %}{% block page_description %}一眼了解你的资金状况{% endblock %}{% block content %}
+{% extends 'base.html' %}{% block title %}财务总览{% endblock %}{% block page_heading %}财务总览{% endblock %}{% block content %}
 <div class="toolbar"><label>月份 <input type="month" id="monthPick"></label><button class="btn btn-primary" onclick="location.href='/transactions'">＋ 新增账单</button></div>
-<div class="stats-grid"><div class="stat-card"><span>本月收入</span><strong id="incomeTotal" class="green">¥0.00</strong><small>本月累计收入</small></div><div class="stat-card"><span>本月支出</span><strong id="expenseTotal" class="red">¥0.00</strong><small>本月累计支出</small></div><div class="stat-card"><span>本月结余</span><strong id="monthBalance">¥0.00</strong><small>收入减去支出</small></div><div class="stat-card"><span>净资产估算</span><strong id="netAssets">¥0.00</strong><small>借记卡余额减信用卡欠款</small></div></div>
+<div class="stats-grid"><div class="stat-card"><span>本月收入</span><strong id="incomeTotal" class="green">¥0.00</strong></div><div class="stat-card"><span>本月支出</span><strong id="expenseTotal" class="red">¥0.00</strong></div><div class="stat-card"><span>本月结余</span><strong id="monthBalance">¥0.00</strong></div><div class="stat-card"><span>净资产估算</span><strong id="netAssets">¥0.00</strong></div></div>
 <div class="two-col"><div class="panel"><div class="panel-head"><h3>每日收支趋势</h3><span class="subtle">本月</span></div><canvas id="dailyChart" height="240"></canvas></div><div class="panel"><div class="panel-head"><h3>分类支出</h3></div><div id="categorySummary" class="category-list"></div></div></div>
 <div class="panel" id="blindboxPanel">
-  <div class="panel-head">
-    <div><h3>历史上的今天</h3><p class="subtle">随机翻一笔旧账单，看看当时的自己</p></div>
-    <button class="btn btn-secondary" type="button" onclick="loadBlindbox()">换一个</button>
-  </div>
+  <div class="panel-head"><h3>历史上的今天</h3></div>
   <div id="blindboxBody" class="blindbox-body"><span class="subtle">正在翻账本…</span></div>
 </div>
 <div class="panel"><div class="panel-head"><h3>账户概览</h3><a href="/accounts" class="text-link">管理账户 →</a></div><div id="accountOverview" class="account-mini-grid"></div></div>
