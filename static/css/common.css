@@ -426,3 +426,110 @@ tbody tr:hover{background:rgba(225,215,215,.5)}
   .modal{padding:16px}
   .modal-backdrop{padding:10px}
 }
+
+/* ---------- 账单页：流水明细 / 分类管理 / 导入预览 ---------- */
+.tx-modal{width:min(760px,100%)}
+.tx-detail-section{
+  border:1px solid var(--line);border-radius:9px;padding:12px 14px 14px;
+  background:var(--surface);
+}
+.tx-detail-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  margin-bottom:11px;font-size:12px;color:var(--text-muted);font-weight:600;
+}
+.tx-detail-head small{font-weight:400}
+.tx-source-badge{
+  display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;
+  background:rgba(183,63,66,.08);color:var(--brand);font-size:10.5px;font-weight:500;
+}
+.tx-cat-hint{
+  padding:7px 10px;border-radius:var(--radius-control);
+  background:rgba(85,122,87,.09);color:#456347;font-size:11.5px;line-height:1.6;
+}
+.tx-table{min-width:1180px}
+.tx-date-main{font-variant-numeric:tabular-nums}
+.tx-clock{color:var(--text-3);font-size:11.5px}
+.tx-primary{font-size:12.5px;color:var(--text);max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tx-secondary{font-size:11px;color:var(--text-3);max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
+.tx-dash{color:var(--text-disabled)}
+.tx-status-cell{display:flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:150px}
+.tx-source{
+  display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:3px;
+  font-size:10px;line-height:1;white-space:nowrap;
+}
+.tx-source-wechat{background:rgba(85,122,87,.12);color:#456B48}
+.tx-source-alipay{background:rgba(67,108,133,.12);color:var(--func)}
+.tx-status-text{font-size:11.5px;color:var(--text-muted);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.btn-tiny{height:26px;padding:0 8px;font-size:11.5px;border-radius:var(--radius-control)}
+.cat-modal-tip{margin:0 0 12px;font-size:12px;line-height:1.75;color:var(--text-muted)}
+.cat-add-form{display:flex;gap:8px;margin-bottom:12px}
+.cat-add-form input{flex:1;min-width:0}
+.cat-list{display:flex;flex-direction:column;max-height:320px;overflow-y:auto;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.cat-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line)}
+.cat-row:last-child{border-bottom:0}
+.cat-row.is-editing{padding:8px 10px}
+.cat-row-main{min-width:0;display:flex;flex-direction:column;gap:2px}
+.cat-row-main b{font-size:13px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cat-row-main small{font-size:11px;color:var(--text-3)}
+.cat-row-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto}
+.cat-edit-input{flex:1;min-width:0}
+.cat-del{color:var(--brand)}
+.cat-empty{padding:22px 12px;text-align:center;font-size:12px;color:var(--text-3);border:1px dashed var(--line-2);border-radius:9px}
+.category-modal .field-hint{margin-top:10px}
+
+.import-pick{padding:12px 14px;border:1px dashed var(--line-2);border-radius:9px;background:var(--surface)}
+.import-file-label{display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--text-muted);font-weight:600}
+.import-file-label input{width:100%;font-weight:400}
+.import-pick .field-hint{margin-top:9px}
+.import-status{margin-top:12px;padding:9px 11px;border-radius:var(--radius-control);font-size:12px;line-height:1.65;border:1px solid var(--line);background:var(--surface);color:var(--text-muted)}
+.import-status.busy{border-color:#D9D2C7;background:#FAF7EF;color:#7A6536}
+.import-status.ok{border-color:#CFE0CF;background:#F2F8F2;color:#3F6542}
+.import-status.err{border-color:#EBC9C9;background:#F8ECEC;color:#8E2E31}
+.import-preview{margin-top:12px}
+.imp-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:9px}
+.imp-head b{font-size:13px;display:block;color:var(--text)}
+.imp-head small{font-size:11.5px;color:var(--text-3)}
+.imp-chips{display:flex;flex-wrap:wrap;gap:6px}
+.imp-chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--surface);border:1px solid var(--line);font-size:11px;color:var(--text-muted);white-space:nowrap}
+.imp-chip.is-ok{border-color:#CFE0CF;background:#F2F8F2;color:#3F6542}
+.imp-block{padding:10px 12px;border-radius:9px;font-size:12px;line-height:1.7;margin-bottom:10px;border:1px solid var(--line);background:var(--surface)}
+.imp-block b{display:block;margin-bottom:3px;color:var(--text)}
+.imp-block p{margin:4px 0 0;color:var(--text-muted)}
+.imp-block ul{margin:4px 0 0;padding-left:18px;color:var(--text-muted)}
+.imp-block li{margin:2px 0}
+.imp-block.is-block{border-color:#EBC9C9;background:#FBF3F3}
+.imp-block.is-block b{color:#8E2E31}
+.imp-block.is-ok{border-color:#CFE0CF;background:#F4FAF4}
+.imp-block.is-ok b{color:#3F6542}
+.imp-block.is-info{border-color:#DCD6CA;background:#FAF8F3}
+.imp-table-wrap{margin-top:10px;border:1px solid var(--line);border-radius:9px;overflow:auto;max-height:280px;background:var(--surface)}
+.imp-table{min-width:680px;width:100%}
+.imp-table th{padding:8px 10px;font-size:11px;background:var(--surface);position:sticky;top:0}
+.imp-table td{padding:8px 10px;font-size:12px;white-space:nowrap}
+.imp-table td.imp-party{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.import-preview .field-hint{margin-top:7px}
+@media(max-width:760px){
+  .tx-modal{width:100%}
+  .cat-row{align-items:flex-start;flex-direction:column}
+  .cat-row-actions{align-self:flex-end}
+}
+
+/* ---------- 账单批量处理 ---------- */
+.tx-batch-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  margin:-4px 0 12px;padding:8px 12px;border:1px solid #EBC9C9;border-radius:9px;
+  background:#FBF3F3;
+}
+.tx-batch-info{font-size:12px;color:var(--text-muted);white-space:nowrap}
+.tx-batch-info b{color:var(--brand);font-size:13px;font-variant-numeric:tabular-nums}
+.tx-batch-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tx-check-col{width:34px;padding-left:8px!important;padding-right:4px!important;text-align:center}
+.tx-check-col input[type=checkbox]{
+  width:14px;height:14px;vertical-align:middle;cursor:pointer;accent-color:var(--brand);
+}
+.tx-table{min-width:1214px}
+@media(max-width:760px){
+  .tx-batch-bar{align-items:flex-start;flex-direction:column}
+  .tx-batch-actions{width:100%}
+}

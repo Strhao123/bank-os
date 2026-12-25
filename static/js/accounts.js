@@ -4,6 +4,7 @@
    ============================================================ */
 
 let accountCache = [];
+let accountCategoryCache = [];
 let activeAccountFilter = 'all';
 let searchQuery = '';
 let viewMode = 'grid';
@@ -136,7 +137,20 @@ async function initAccounts() {
 
   syncViewButtons();
   syncGroupToggle();
+  await refreshAccountCategories();
   await refreshAccounts();
+}
+
+/* 账户表单的分类下拉：新建/编辑账户时必须选一个关联分类 */
+async function refreshAccountCategories() {
+  const data = await api('/api/categories').catch(() => ({ items: [] }));
+  accountCategoryCache = data.items || [];
+  const sel = document.getElementById('accountCategory');
+  if (!sel) return;
+  const current = sel.value;
+  sel.innerHTML = '<option value="">请选择关联分类</option>' + accountCategoryCache.map(c =>
+    `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+  if (current && accountCategoryCache.some(c => String(c.id) === String(current))) sel.value = current;
 }
 
 function syncGroupToggle() {
@@ -190,7 +204,7 @@ function accountMainValue(a) {
 function matchesSearch(a) {
   if (!searchQuery) return true;
   const tail = a.channel === 'bank' ? (a.card_number || '').slice(-4) : (a.channel_account || '');
-  const haystack = [a.bank, a.card_name, a.purpose, tail, CHANNEL_LABEL[a.channel]]
+  const haystack = [a.bank, a.card_name, a.purpose, tail, CHANNEL_LABEL[a.channel], a.category_name]
     .filter(Boolean).join(' ').toLowerCase();
   return haystack.includes(searchQuery);
 }
@@ -378,6 +392,7 @@ function detailMarkup(a) {
       <b>${escapeHtml(a.card_name)}</b>
       <span>${accountIdLine(a)}</span>
     </div>
+    <div class="acc-d-sub acc-d-cat"><span>默认分类 <b class="${a.category_name ? '' : 'neg'}">${escapeHtml(a.category_name || '未关联')}</b></span></div>
     <div class="acc-d-rule"></div>
     <div class="acc-d-body">
       <div class="acc-d-money">
@@ -450,7 +465,7 @@ function renderRow(a) {
     ${renderThumb(a)}
     <div class="acc-row-id">
       <b>${escapeHtml(a.card_name)}</b>
-      <small>${accountIdLine(a)}${a.purpose ? ' · ' + escapeHtml(a.purpose) : ''}</small>
+      <small>${accountIdLine(a)}${a.purpose ? ' · ' + escapeHtml(a.purpose) : ''} · 分类 ${escapeHtml(a.category_name || '未关联')}</small>
     </div>
     ${accountTypeTag(a)}
     <div class="acc-row-bal ${credit && Number(a.credit_used) > 0 ? 'red' : ''}">${money(accountMainValue(a))}</div>
@@ -1003,7 +1018,16 @@ function applyChannelUI() {
   document.getElementById('creditUsedWrap').classList.toggle('hidden', !credit);
 }
 
-function openAccountForm(a = null) {
+async function openAccountForm(a = null) {
+  try {
+    await refreshAccountCategories();
+  } catch (err) { /* 分类下拉刷新失败时继续用缓存 */ }
+  if (!accountCategoryCache.length) {
+    if (confirm('新建银行卡 / 账户必须先关联一个分类，目前还没有任何分类。\n\n是否现在前往「账单 → 分类管理」添加分类？')) {
+      location.href = '/transactions?openCategories=1';
+    }
+    return;
+  }
   document.getElementById('accountForm').reset();
   document.getElementById('accountId').value = a ? a.id : '';
   document.getElementById('accountModalTitle').textContent = a ? '编辑账户' : '添加账户';
@@ -1012,6 +1036,7 @@ function openAccountForm(a = null) {
   document.getElementById('cardName').value = a ? (a.card_name || '') : '';
   document.getElementById('cardNumber').value = a ? (a.card_number || '') : '';
   document.getElementById('channelAccount').value = a ? (a.channel_account || '') : '';
+  document.getElementById('accountCategory').value = a && a.category_id ? String(a.category_id) : '';
   document.getElementById('cardType').value = a ? (a.card_type || 'debit') : 'debit';
   document.getElementById('debitClass').value = a ? (a.debit_class || 'I类卡') : 'I类卡';
   document.getElementById('balanceMode').value = a ? (a.balance_mode || 'auto') : 'auto';
@@ -1077,8 +1102,15 @@ async function saveAccount(e) {
   e.preventDefault();
   const id = document.getElementById('accountId').value;
   const channel = document.getElementById('accountChannel').value;
+  const categoryId = document.getElementById('accountCategory').value;
+  if (!categoryId) {
+    alert('请选择关联分类');
+    document.getElementById('accountCategory').focus();
+    return;
+  }
   const payload = {
     channel,
+    category_id: Number(categoryId),
     bank: document.getElementById('bankName').value.trim(),
     card_name: document.getElementById('cardName').value.trim(),
     card_number: document.getElementById('cardNumber').value.replace(/\s+/g, ''),

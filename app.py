@@ -3,7 +3,31 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, redirect, render_template, request, send_file, send_from_directory, session, url_for
 
+def _load_dotenv(path):
+    """本地运行时读取项目根目录的 .env（存在才读，且不覆盖已有的系统环境变量）。"""
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, 'r', encoding='utf-8-sig') as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                if line.startswith('export '):
+                    line = line[7:].strip()
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                    value = value[1:-1]
+                if key and key not in os.environ:
+                    os.environ[key] = value
+    except OSError:
+        pass
+
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+_load_dotenv(os.path.join(APP_DIR, '.env'))
 DATA_DIR = os.environ.get('DATA_DIR', os.path.join(APP_DIR, 'data'))
 DB_PATH = os.path.join(DATA_DIR, 'ledger.db')
 COVER_DIR = os.path.join(APP_DIR, 'static', 'uploads', 'covers')
@@ -11,9 +35,9 @@ os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(COVER_DIR, exist_ok=True)
 
 # ---------- 时区 ----------
-# 基础镜像（python:3.12-slim）默认是 UTC。账本是给一个人用的本地应用，
+# 宿主机（或服务器）默认可能是 UTC。账本是给一个人用的本地应用，
 # 「今天」「本月」和账单的创建时间都必须是本地时间，所以这里显式钉住时区，
-# 不依赖容器的 TZ 设置——否则 Docker 里跑会比北京时间慢 8 小时。
+# 不依赖系统时区设置——否则会比北京时间慢 8 小时。
 #
 # 注意：只在 POSIX 上改进程时区。Windows 的 C 运行时解析不了 "Asia/Shanghai"
 # 这种 IANA 名称，设了反而会把本地时间当成 UTC；而 Windows 主机本身就是本地
@@ -30,7 +54,7 @@ if os.name == 'posix' and hasattr(time, 'tzset'):
 def _resolve_tz(name):
     """解析时区。
 
-    优先用 IANA 时区数据（容器内有系统 tzdata，Windows 装了 tzdata 包也行）；
+    优先用 IANA 时区数据（系统自带 tzdata，Windows 装了 tzdata 包也行）；
     拿不到就退回内置的固定偏移表，保证「无论跑在哪」换算结果都一样。
     既没有时区数据、又不在固定偏移表里时才退回系统本地时区。
     """
@@ -150,8 +174,10 @@ def rotate_auth_token():
 def is_unlocked():
     return bool(session.get('auth_token')) and session.get('auth_token') == AUTH_TOKEN
 
-EXPENSE_CATEGORIES = ['餐饮','交通','购物','居家','娱乐','医疗','教育','人情','其他']
-INCOME_CATEGORIES = ['工资','奖金','兼职','投资收入','退款','其他']
+# 首次创建分类表时写入的默认分类；之后分类完全由用户在「分类管理」里维护，
+# 即使用户把分类删空，也不会再次自动补种。
+DEFAULT_CATEGORIES = ['餐饮', '交通', '购物', '居家', '娱乐', '医疗', '教育', '人情',
+                      '工资', '奖金', '兼职', '投资收入', '退款', '其他']
 MOODS = [
     {'key': 'happy', 'emoji': '😄', 'label': '开心'},
     {'key': 'calm', 'emoji': '😌', 'label': '平静'},
@@ -172,6 +198,17 @@ def connect():
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA busy_timeout=5000')
+    existing_tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    categories_is_new = 'categories' not in existing_tables
+    conn.execute('''CREATE TABLE IF NOT EXISTS categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
+    if categories_is_new:
+        # 只在首次建表时写入默认分类，保证用户删空分类后不会被自动补回
+        for idx, name in enumerate(DEFAULT_CATEGORIES, 1):
+            conn.execute('INSERT OR IGNORE INTO categories(name, sort_order) VALUES(?,?)', (name, idx))
     conn.execute('''CREATE TABLE IF NOT EXISTS transactions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         kind TEXT NOT NULL CHECK(kind IN ('income','expense')),
@@ -187,7 +224,7 @@ def connect():
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         card_number TEXT DEFAULT '', channel TEXT NOT NULL DEFAULT 'bank',
         channel_account TEXT DEFAULT '', monthly_limit REAL NOT NULL DEFAULT 0,
-        cover_image TEXT DEFAULT '')''')
+        cover_image TEXT DEFAULT '', category_id INTEGER)''')
     # 机构分组的自定义顺序：name 存分组键（银行名，或「微信」「支付宝」）
     conn.execute('''CREATE TABLE IF NOT EXISTS group_order (
         name TEXT PRIMARY KEY, sort_order INTEGER NOT NULL DEFAULT 0)''')
@@ -218,8 +255,15 @@ def connect():
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, active INTEGER NOT NULL DEFAULT 1)''')
     # Add new columns safely to legacy tables
     tx_columns = {r['name'] for r in conn.execute('PRAGMA table_info(transactions)').fetchall()}
-    for name, decl in [('account_id','INTEGER'),('effect_applied','INTEGER NOT NULL DEFAULT 0'),
-                       ('mood',"TEXT DEFAULT ''"),('impulse','INTEGER NOT NULL DEFAULT 0')]:
+    for name, decl in [
+        ('account_id', 'INTEGER'), ('effect_applied', 'INTEGER NOT NULL DEFAULT 0'),
+        ('mood', "TEXT DEFAULT ''"), ('impulse', 'INTEGER NOT NULL DEFAULT 0'),
+        # 微信 / 支付宝流水导入后对应的规范化列
+        ('tx_time', "TEXT DEFAULT ''"), ('counterparty', "TEXT DEFAULT ''"),
+        ('goods', "TEXT DEFAULT ''"), ('payment_method', "TEXT DEFAULT ''"),
+        ('status', "TEXT DEFAULT ''"), ('trade_no', "TEXT DEFAULT ''"),
+        ('merchant_no', "TEXT DEFAULT ''"), ('source', "TEXT DEFAULT ''"),
+    ]:
         if name not in tx_columns:
             try:
                 conn.execute(f'ALTER TABLE transactions ADD COLUMN {name} {decl}')
@@ -227,6 +271,7 @@ def connect():
                 # 并发请求可能同时执行迁移，忽略另一请求已添加该列
                 if 'duplicate column' not in str(exc).lower():
                     raise
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_transactions_trade_no ON transactions(trade_no)')
     account_columns = {r['name'] for r in conn.execute('PRAGMA table_info(accounts)').fetchall()}
     for name, decl in [
         ('card_number', "TEXT DEFAULT ''"),
@@ -251,6 +296,14 @@ def connect():
         except sqlite3.OperationalError as exc:
             if 'duplicate column' not in str(exc).lower():
                 raise
+    if 'category_id' not in account_columns:
+        try:
+            conn.execute('ALTER TABLE accounts ADD COLUMN category_id INTEGER')
+            # 首次迁移：按账户名称/用途给旧账户补一个默认分类，之后可在银行卡页随时改
+            backfill_account_categories(conn)
+        except sqlite3.OperationalError as exc:
+            if 'duplicate column' not in str(exc).lower():
+                raise
     # 已移除本地 Ollama 支持：清掉遗留的本地模型配置，避免继续指向 11434
     legacy = conn.execute(
         "SELECT key FROM app_settings WHERE key='ai.provider' "
@@ -262,6 +315,67 @@ def connect():
         conn.execute("DELETE FROM app_settings WHERE key='ai.provider'")
     conn.commit()
     return conn
+
+
+# ---------- 分类（用户可在「分类管理」自行增删改） ----------
+
+ACCOUNT_CATEGORY_KEYWORDS = [
+    ('医疗', ('看病', '医院', '医疗', '体检', '药')),
+    ('交通', ('交通', '出行', '地铁', '公交', '打车', '滴滴', '加油', '停车')),
+    ('居家', ('水电', '房租', '物业', '居家', '日用', '日常品', '超市', '家具')),
+    ('餐饮', ('饭', '餐', '应酬', '吃喝', '奶茶', '咖啡')),
+    ('购物', ('购物', '形象', '服饰', '衣服', '鞋', '美妆')),
+    ('教育', ('教育', '学习', '书', '课程', '培训')),
+    ('人情', ('人情', '红包', '礼物', '礼金')),
+    ('娱乐', ('娱乐', '旅游', 'dating', '周末', '订阅', '会员', '游戏', '电影', 'app')),
+]
+
+
+def category_rows(conn):
+    return [dict(r) for r in conn.execute(
+        'SELECT id,name,sort_order FROM categories ORDER BY sort_order, id').fetchall()]
+
+
+def category_names(conn):
+    return [r['name'] for r in conn.execute(
+        'SELECT name FROM categories ORDER BY sort_order, id').fetchall()]
+
+
+def category_exists(conn, name):
+    return bool(conn.execute('SELECT 1 FROM categories WHERE name=?', (name,)).fetchone())
+
+
+def category_payload(conn):
+    items = category_rows(conn)
+    tx_counts = {r['category']: r['c'] for r in conn.execute(
+        'SELECT category, COUNT(*) c FROM transactions GROUP BY category').fetchall()}
+    account_counts = {r['category_id']: r['c'] for r in conn.execute(
+        'SELECT category_id, COUNT(*) c FROM accounts WHERE category_id IS NOT NULL GROUP BY category_id').fetchall()}
+    for item in items:
+        item['tx_count'] = int(tx_counts.get(item['name'], 0))
+        item['account_count'] = int(account_counts.get(item['id'], 0))
+    return items
+
+
+def infer_account_category(text):
+    """首次迁移旧账户时，按名称/用途猜一个合理分类；猜不到归入「其他」。"""
+    low = str(text or '').lower()
+    for cat, kws in ACCOUNT_CATEGORY_KEYWORDS:
+        for kw in kws:
+            if kw.lower() in low:
+                return cat
+    return '其他'
+
+
+def backfill_account_categories(conn):
+    cats = {r['name']: r['id'] for r in conn.execute('SELECT id,name FROM categories').fetchall()}
+    if not cats:
+        return
+    fallback = cats.get('其他') or next(iter(cats.values()))
+    for a in conn.execute('SELECT id,bank,card_name,purpose FROM accounts').fetchall():
+        text = f"{a['card_name'] or ''} {a['purpose'] or ''} {a['bank'] or ''}"
+        cid = cats.get(infer_account_category(text)) or fallback
+        conn.execute('UPDATE accounts SET category_id=? WHERE id=?', (cid, a['id']))
 
 
 def parse_money(value, label, default=0.0, allow_negative=False):
@@ -351,9 +465,16 @@ def normalize_period(args):
 
 
 def all_accounts(conn, active_only=False):
-    sql = ('SELECT * FROM accounts' + (' WHERE active=1' if active_only else '')
-           + ' ORDER BY sort_order, id DESC')
-    return [dict(r) for r in conn.execute(sql).fetchall()]
+    sql = ('SELECT a.*, c.name AS category_name FROM accounts a '
+           'LEFT JOIN categories c ON c.id=a.category_id'
+           + (' WHERE a.active=1' if active_only else '')
+           + ' ORDER BY a.sort_order, a.id DESC')
+    rows = []
+    for r in conn.execute(sql).fetchall():
+        item = dict(r)
+        item['category_name'] = item.get('category_name') or ''
+        rows.append(item)
+    return rows
 
 
 def usage_by_account(conn, prefix):
@@ -401,32 +522,97 @@ def account_effect(conn, account_id, kind, amount, apply=True):
         conn.execute('UPDATE accounts SET balance=balance+? WHERE id=?', (delta, account_id))
 
 
-def validate_transaction(data):
+TX_DETAIL_FIELDS = ('tx_time', 'counterparty', 'goods', 'payment_method',
+                    'status', 'trade_no', 'merchant_no', 'source')
+
+
+def normalize_tx_time(value):
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M',
+                '%Y-%m-%dT%H:%M', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(text, fmt).strftime('%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            continue
+    raise ValueError('交易时间格式不正确')
+
+
+def validate_transaction(conn, data, existing=None):
+    ex = dict(existing) if existing is not None else {}
+
+    def opt(key, default=''):
+        if key in data:
+            return data.get(key)
+        return ex.get(key, default) if existing is not None else default
+
     kind = str(data.get('kind', '')).lower()
-    if kind not in ('income','expense'):
+    if kind not in ('income', 'expense'):
         raise ValueError('收支类型不正确')
-    try: amount = round(float(data.get('amount', 0)), 2)
-    except Exception: raise ValueError('金额必须是数字')
-    if amount <= 0: raise ValueError('金额必须大于0')
-    category = str(data.get('category','其他')).strip() or '其他'
-    tx_date = str(data.get('tx_date', date.today().isoformat()))
-    try: tx_date = datetime.strptime(tx_date, '%Y-%m-%d').strftime('%Y-%m-%d')
-    except Exception: raise ValueError('日期格式应为 YYYY-MM-DD')
-    note = str(data.get('note','')).strip()[:500]
-    account_id = data.get('account_id') or None
-    account_id = int(account_id) if account_id else None
-    mood = str(data.get('mood', '') or '').strip()
+    try:
+        amount = round(float(data.get('amount', 0)), 2)
+    except Exception:
+        raise ValueError('金额必须是数字')
+    if amount <= 0:
+        raise ValueError('金额必须大于0')
+
+    category = str(data.get('category', '') or '').strip()
+    if not category:
+        raise ValueError('请选择分类')
+    if not category_exists(conn, category):
+        raise ValueError('选择的分类不存在，请先在分类管理中添加')
+
+    tx_date = str(opt('tx_date', '') or date.today().isoformat())
+    try:
+        tx_date = datetime.strptime(tx_date, '%Y-%m-%d').strftime('%Y-%m-%d')
+    except Exception:
+        raise ValueError('日期格式应为 YYYY-MM-DD')
+    tx_time = normalize_tx_time(opt('tx_time', ''))
+    if tx_time and not data.get('tx_date'):
+        tx_date = tx_time[:10]
+
+    note = str(opt('note', '') or '').strip()[:500]
+    account_id = (data.get('account_id') if 'account_id' in data else ex.get('account_id')) or None
+    if account_id:
+        try:
+            account_id = int(account_id)
+        except (TypeError, ValueError):
+            raise ValueError('选择的账户不正确')
+        if not conn.execute('SELECT 1 FROM accounts WHERE id=?', (account_id,)).fetchone():
+            raise ValueError('选择的账户不存在')
+    else:
+        account_id = None
+
+    mood = str(opt('mood', '') or '').strip()
     if mood and mood not in MOOD_MAP:
         raise ValueError('心情选项不正确')
-    impulse = parse_active(data.get('impulse', 0), 0)
-    return kind, amount, category, tx_date, note, account_id, mood, impulse
+    impulse = parse_active(opt('impulse', 0), 0)
+
+    source = str(opt('source', '') or '').strip().lower()
+    if source in ('manual',):
+        source = ''
+    if source not in ('', 'wechat', 'alipay'):
+        raise ValueError('账单来源不正确')
+    details = {
+        'tx_time': tx_time,
+        'counterparty': str(opt('counterparty', '') or '').strip()[:120],
+        'goods': str(opt('goods', '') or '').strip()[:300],
+        'payment_method': str(opt('payment_method', '') or '').strip()[:120],
+        'status': str(opt('status', '') or '').strip()[:60],
+        'trade_no': str(opt('trade_no', '') or '').strip()[:80],
+        'merchant_no': str(opt('merchant_no', '') or '').strip()[:80],
+        'source': source,
+    }
+    return dict(kind=kind, amount=amount, category=category, tx_date=tx_date, note=note,
+                account_id=account_id, mood=mood, impulse=impulse, **details)
 
 
 def created_at_local(value):
     """把 created_at 换成本地时间文本（精确到秒）。
 
     created_at 由 SQLite 的 CURRENT_TIMESTAMP 写入，存的是 UTC 且不带时区标记。
-    这里按 APP_TZ 换成目标时区，不依赖进程默认时区——容器默认是 UTC，
+    这里按 APP_TZ 换成目标时区，不依赖进程默认时区——服务器/容器默认可能是 UTC，
     直接 astimezone() 会等于没转换，显示出来就慢 8 小时。
     """
     if not value:
@@ -450,7 +636,7 @@ def with_created_at(rows):
 
 
 def insert_transaction(conn, kind, amount, category, tx_date, note='', account_id=None,
-                       mood='', impulse=0):
+                       mood='', impulse=0, details=None):
     """写入一条账单并立即应用账户余额/信用卡联动。调用方负责 commit/rollback。"""
     account_name = '未指定账户'
     if account_id:
@@ -458,10 +644,15 @@ def insert_transaction(conn, kind, amount, category, tx_date, note='', account_i
         if not a:
             raise ValueError('选择的账户不存在')
         account_name = f"{a['bank']} · {a['card_name']}"
+    cols = ['kind', 'amount', 'category', 'account', 'tx_date', 'note',
+            'account_id', 'effect_applied', 'mood', 'impulse']
+    vals = [kind, amount, category, account_name, tx_date, note, account_id, 0, mood, impulse]
+    for key in TX_DETAIL_FIELDS:
+        cols.append(key)
+        vals.append(str((details or {}).get(key) or '')[:300])
+    placeholders = ','.join('?' * len(cols))
     cur = conn.execute(
-        'INSERT INTO transactions(kind,amount,category,account,tx_date,note,account_id,effect_applied,mood,impulse) '
-        'VALUES(?,?,?,?,?,?,?,0,?,?)',
-        (kind, amount, category, account_name, tx_date, note, account_id, mood, impulse))
+        f"INSERT INTO transactions({','.join(cols)}) VALUES({placeholders})", vals)
     tid = cur.lastrowid
     tx = conn.execute('SELECT * FROM transactions WHERE id=?', (tid,)).fetchone()
     tx_effect_apply(conn, tx)
@@ -491,7 +682,7 @@ def tx_effect_apply(conn, tx):
             conn.execute('UPDATE transactions SET effect_applied=0 WHERE id=?', (tx['id'],))
 
 
-def parse_account_payload(data, existing=None):
+def parse_account_payload(data, existing=None, conn=None):
     """Validate and normalize the account payload shared by create and update."""
     ex = existing or {}
 
@@ -541,10 +732,28 @@ def parse_account_payload(data, existing=None):
     active = parse_active(pick('active', ex.get('active', 1)), 1)
     purpose = str(pick('purpose', ex.get('purpose', '')) or '').strip()[:200]
 
+    # 账户必须关联一个分类：新建时必填；更新时未传 category_id 则保留原值
+    if 'category_id' in data:
+        raw_category = data.get('category_id')
+        if raw_category in (None, ''):
+            raise ValueError('请选择关联分类')
+        try:
+            category_id = int(raw_category)
+        except (TypeError, ValueError):
+            raise ValueError('选择的分类不正确')
+    elif existing is not None:
+        category_id = ex.get('category_id')
+    else:
+        raise ValueError('请选择关联分类')
+    if category_id is not None:
+        if conn is None or not conn.execute('SELECT 1 FROM categories WHERE id=?', (category_id,)).fetchone():
+            raise ValueError('选择的分类不存在，请先在分类管理中添加')
+
     return dict(bank=bank, card_name=card_name, card_type=card_type, debit_class=debit_class,
                 purpose=purpose, balance=balance, balance_mode=mode, credit_limit=credit_limit,
                 credit_used=credit_used, active=active, card_number=card_number, channel=channel,
-                channel_account=channel_account, monthly_limit=monthly_limit)
+                channel_account=channel_account, monthly_limit=monthly_limit,
+                category_id=category_id)
 
 
 def remove_cover_file(filename):
@@ -777,8 +986,13 @@ def parse_cooling_payload(conn, data):
     amount = parse_money(data.get('amount'), '金额')
     if amount <= 0:
         raise ValueError('金额必须大于0')
-    category = str(data.get('category', '其他')).strip() or '其他'
-    if category not in EXPENSE_CATEGORIES:
+    category = str(data.get('category', '') or '').strip()
+    if not category:
+        names = category_names(conn)
+        if not names:
+            raise ValueError('还没有分类，请先添加一个分类')
+        category = names[0]
+    if not category_exists(conn, category):
         raise ValueError('分类不正确')
     try:
         cooling_days = int(data.get('cooling_days', 3))
@@ -912,13 +1126,13 @@ def challenge_payload(conn, today=None):
     return {'items': items, 'today': today.isoformat()}
 
 
-def parse_challenge_payload(data, existing=None):
+def parse_challenge_payload(conn, data, existing=None):
     ex = existing or {}
     title = str(data.get('title', ex.get('title', ''))).strip()[:80]
     if not title:
         raise ValueError('挑战名称不能为空')
     category = str(data.get('category', ex.get('category', '')) or '').strip()
-    if category and category not in EXPENSE_CATEGORIES:
+    if category and not category_exists(conn, category):
         raise ValueError('分类不正确')
     start_date = normalize_day(data.get('start_date', ex.get('start_date')))
     end_date = normalize_day(data.get('end_date', ex.get('end_date')))
@@ -2478,11 +2692,110 @@ def meta():
     conn = connect()
     try:
         accounts = all_accounts(conn, True)
+        categories = category_rows(conn)
     finally:
         conn.close()
-    return jsonify(expense_categories=EXPENSE_CATEGORIES, income_categories=INCOME_CATEGORIES,
+    names = [c['name'] for c in categories]
+    return jsonify(categories=categories,
+                   expense_categories=names, income_categories=names,
                    accounts=accounts, moods=MOODS,
                    channels=[{'value': k, 'label': v} for k, v in CHANNEL_LABELS.items()])
+
+
+@app.get('/api/categories')
+def get_categories():
+    conn = connect()
+    try:
+        return jsonify(items=category_payload(conn))
+    finally:
+        conn.close()
+
+
+def clean_category_name(value):
+    name = str(value or '').strip()
+    if not name:
+        raise ValueError('分类名称不能为空')
+    if len(name) > 24:
+        raise ValueError('分类名称最多 24 个字')
+    if name in ('/', '-'):
+        raise ValueError('分类名称不正确')
+    return name
+
+
+@app.post('/api/categories')
+def create_category():
+    d = request.get_json(silent=True) or {}
+    conn = connect()
+    try:
+        name = clean_category_name(d.get('name'))
+        if conn.execute('SELECT 1 FROM categories WHERE name=?', (name,)).fetchone():
+            raise ValueError('该分类已存在')
+        order = conn.execute('SELECT COALESCE(MAX(sort_order),0)+1 FROM categories').fetchone()[0]
+        cur = conn.execute('INSERT INTO categories(name, sort_order) VALUES(?,?)', (name, order))
+        conn.commit()
+        return jsonify(ok=True, id=cur.lastrowid, item={'id': cur.lastrowid, 'name': name, 'sort_order': order})
+    except Exception as e:
+        conn.rollback()
+        return jsonify(error=str(e)), 400
+    finally:
+        conn.close()
+
+
+@app.put('/api/categories/<int:cid>')
+def update_category(cid):
+    d = request.get_json(silent=True) or {}
+    conn = connect()
+    try:
+        row = conn.execute('SELECT * FROM categories WHERE id=?', (cid,)).fetchone()
+        if not row:
+            raise ValueError('分类不存在')
+        name = clean_category_name(d.get('name'))
+        dup = conn.execute('SELECT 1 FROM categories WHERE name=? AND id<>?', (name, cid)).fetchone()
+        if dup:
+            raise ValueError('该分类已存在')
+        old = row['name']
+        if name != old:
+            conn.execute('UPDATE categories SET name=? WHERE id=?', (name, cid))
+            # 账单、冷静室、挑战里存的是分类名称，改名时一起同步，历史统计不断档
+            conn.execute('UPDATE transactions SET category=? WHERE category=?', (name, old))
+            conn.execute('UPDATE cooling_items SET category=? WHERE category=?', (name, old))
+            conn.execute('UPDATE spending_challenges SET category=? WHERE category=?', (name, old))
+        conn.commit()
+        return jsonify(ok=True, id=cid, item={'id': cid, 'name': name})
+    except Exception as e:
+        conn.rollback()
+        return jsonify(error=str(e)), 400
+    finally:
+        conn.close()
+
+
+@app.delete('/api/categories/<int:cid>')
+def delete_category(cid):
+    conn = connect()
+    try:
+        row = conn.execute('SELECT * FROM categories WHERE id=?', (cid,)).fetchone()
+        if not row:
+            raise ValueError('分类不存在')
+        name = row['name']
+        tx_count = conn.execute('SELECT COUNT(*) FROM transactions WHERE category=?', (name,)).fetchone()[0]
+        account_count = conn.execute('SELECT COUNT(*) FROM accounts WHERE category_id=?', (cid,)).fetchone()[0]
+        cooling_count = conn.execute('SELECT COUNT(*) FROM cooling_items WHERE category=?', (name,)).fetchone()[0]
+        challenge_count = conn.execute('SELECT COUNT(*) FROM spending_challenges WHERE category=?', (name,)).fetchone()[0]
+        if tx_count or account_count or cooling_count or challenge_count:
+            parts = []
+            if tx_count: parts.append(f'{tx_count} 笔账单')
+            if account_count: parts.append(f'{account_count} 个关联账户')
+            if cooling_count: parts.append(f'{cooling_count} 个冷静室项目')
+            if challenge_count: parts.append(f'{challenge_count} 个挑战')
+            raise ValueError(f'该分类仍被 {"、".join(parts)} 使用，不能删除；可以改名，或先调整这些内容')
+        conn.execute('DELETE FROM categories WHERE id=?', (cid,))
+        conn.commit()
+        return jsonify(ok=True)
+    except Exception as e:
+        conn.rollback()
+        return jsonify(error=str(e)), 400
+    finally:
+        conn.close()
 
 @app.get('/api/accounts')
 def get_accounts():
@@ -2502,14 +2815,14 @@ def create_account():
     d = request.get_json(silent=True) or {}
     conn = connect()
     try:
-        p = parse_account_payload(d)
+        p = parse_account_payload(d, conn=conn)
         cur = conn.execute(
             'INSERT INTO accounts(bank,card_name,card_number,card_type,debit_class,purpose,balance,balance_mode,'
-            'credit_limit,credit_used,active,channel,channel_account,monthly_limit,sort_order) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order),0)+1 FROM accounts))',
+            'credit_limit,credit_used,active,channel,channel_account,monthly_limit,category_id,sort_order) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order),0)+1 FROM accounts))',
             (p['bank'], p['card_name'], p['card_number'], p['card_type'], p['debit_class'], p['purpose'],
              p['balance'], p['balance_mode'], p['credit_limit'], p['credit_used'], p['active'],
-             p['channel'], p['channel_account'], p['monthly_limit']))
+             p['channel'], p['channel_account'], p['monthly_limit'], p['category_id']))
         conn.commit()
         return jsonify(ok=True, id=cur.lastrowid, active=p['active'])
     except Exception as e:
@@ -2526,13 +2839,14 @@ def update_account(aid):
         a = conn.execute('SELECT * FROM accounts WHERE id=?', (aid,)).fetchone()
         if not a:
             raise ValueError('账户不存在')
-        p = parse_account_payload(d, dict(a))
+        p = parse_account_payload(d, dict(a), conn=conn)
         conn.execute(
             'UPDATE accounts SET bank=?,card_name=?,card_number=?,card_type=?,debit_class=?,purpose=?,balance=?,'
-            'balance_mode=?,credit_limit=?,credit_used=?,active=?,channel=?,channel_account=?,monthly_limit=? WHERE id=?',
+            'balance_mode=?,credit_limit=?,credit_used=?,active=?,channel=?,channel_account=?,monthly_limit=?,'
+            'category_id=? WHERE id=?',
             (p['bank'], p['card_name'], p['card_number'], p['card_type'], p['debit_class'], p['purpose'],
              p['balance'], p['balance_mode'], p['credit_limit'], p['credit_used'], p['active'],
-             p['channel'], p['channel_account'], p['monthly_limit'], aid))
+             p['channel'], p['channel_account'], p['monthly_limit'], p['category_id'], aid))
         conn.commit()
         return jsonify(ok=True, id=aid, active=p['active'])
     except Exception as e:
@@ -2736,7 +3050,10 @@ def transaction_filters(args):
             where.append(f'{col}=?'); params.append(val)
     search = (args.get('search') or '').strip()
     if search:
-        where.append('(note LIKE ? OR category LIKE ?)'); params.extend([f'%{search}%'] * 2)
+        cols = ('note', 'category', 'counterparty', 'goods', 'payment_method',
+                'status', 'trade_no', 'merchant_no', 'account')
+        where.append('(' + ' OR '.join(f'{c} LIKE ?' for c in cols) + ')')
+        params.extend([f'%{search}%'] * len(cols))
     return where, params
 
 
@@ -2786,12 +3103,428 @@ def get_transactions_all():
         conn.close()
     return jsonify(items=rows, total=len(rows))
 
+# ---------------- 微信 / 支付宝流水导入 ----------------
+# 两份账单的列名不同但语义一致，解析时统一映射到同一组规范字段：
+# 交易时间 tx_time / 交易对方 counterparty / 商品 goods / 收/支 kind /
+# 金额 amount / 支付方式 payment_method / 交易状态 status /
+# 交易单号 trade_no / 商户单号 merchant_no / 备注 note。
+
+IMPORT_MAX_BYTES = 10 * 1024 * 1024
+IMPORT_SOURCE_LABELS = {'wechat': '微信', 'alipay': '支付宝'}
+PAYMENT_CARD_RE = re.compile(r'[（(]\s*(\d{4})\s*[)）]')
+
+STATEMENT_FIELDS = {
+    'tx_time': ('交易时间',),
+    'counterparty': ('交易对方',),
+    'goods': ('商品', '商品说明'),
+    'direction': ('收/支',),
+    'amount': ('金额(元)', '金额'),
+    'payment_method': ('支付方式', '收/付款方式'),
+    'status': ('当前状态', '交易状态'),
+    'trade_no': ('交易单号', '交易订单号'),
+    'merchant_no': ('商户单号', '商家订单号'),
+    'note': ('备注',),
+}
+STATEMENT_REQUIRED = ('tx_time', 'direction', 'amount', 'payment_method', 'trade_no')
+
+
+def _cell_text(value):
+    if value is None:
+        return ''
+    if isinstance(value, str):
+        return value.replace('\t', ' ').strip()
+    return str(value).strip()
+
+
+def _clean_slash(value):
+    text = _cell_text(value)
+    return '' if text in ('/', '-', '—', '--') else text
+
+
+def _norm_header(value):
+    text = _cell_text(value).replace('（', '(').replace('）', ')').replace(' ', '')
+    return text
+
+
+def _parse_statement_time(value):
+    if isinstance(value, datetime):
+        return value.strftime('%Y-%m-%d %H:%M:%S')
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day).strftime('%Y-%m-%d %H:%M:%S')
+    text = _cell_text(value)
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y/%m/%d %H:%M:%S', '%Y-%m-%d %H:%M',
+                '%Y/%m/%d %H:%M', '%Y-%m-%d', '%Y/%m/%d'):
+        try:
+            return datetime.strptime(text, fmt).strftime('%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            continue
+    raise ValueError(f'无法识别交易时间：{text or "（空）"}')
+
+
+def _read_xlsx_table(blob):
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        raise ValueError('服务端缺少 openpyxl，暂时无法读取 .xlsx 账单')
+    try:
+        wb = load_workbook(io.BytesIO(blob), read_only=True, data_only=True)
+    except Exception:
+        raise ValueError('无法读取 Excel 文件，请确认上传的是微信或支付宝导出的原始账单')
+    try:
+        for ws in wb.worksheets:
+            rows = list(ws.iter_rows(values_only=True))
+            for idx, row in enumerate(rows[:60]):
+                headers = [_norm_header(c) for c in row]
+                if '交易时间' in headers and any(h.startswith('金额') for h in headers):
+                    return headers, rows[idx + 1:]
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    raise ValueError('无法识别账单格式：未在文件中找到“交易时间”表头')
+
+
+def _read_csv_table(blob):
+    text = None
+    for enc in ('utf-8-sig', 'gb18030', 'gbk', 'utf-8'):
+        try:
+            text = blob.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise ValueError('无法识别 CSV 文件编码')
+    rows = list(csv.reader(io.StringIO(text)))
+    for idx, row in enumerate(rows[:60]):
+        headers = [_norm_header(c) for c in row]
+        if '交易时间' in headers and any(h.startswith('金额') for h in headers):
+            return headers, rows[idx + 1:]
+    raise ValueError('无法识别账单格式：未在文件中找到“交易时间”表头')
+
+
+def parse_statement_file(filename, blob):
+    """解析微信 / 支付宝账单，返回 (source, entries, stats)。"""
+    if not blob:
+        raise ValueError('账单文件为空')
+    if len(blob) > IMPORT_MAX_BYTES:
+        raise ValueError('账单文件不能超过 10MB')
+    ext = os.path.splitext(str(filename or ''))[1].lower().lstrip('.')
+    if ext == 'xlsx':
+        headers, raw_rows = _read_xlsx_table(blob)
+    elif ext == 'csv':
+        headers, raw_rows = _read_csv_table(blob)
+    elif ext == 'xls':
+        raise ValueError('暂不支持旧版 .xls，请在 Excel 中另存为 .xlsx 或 .csv 后再上传')
+    else:
+        raise ValueError('仅支持 .xlsx 或 .csv 格式的微信 / 支付宝账单')
+
+    index = {}
+    for field, aliases in STATEMENT_FIELDS.items():
+        for alias in aliases:
+            if alias in headers:
+                index[field] = headers.index(alias)
+                break
+    missing = [f for f in STATEMENT_REQUIRED if f not in index]
+    if missing:
+        raise ValueError('账单缺少必要列：' + '、'.join(missing))
+    if '商品说明' in headers or '收/付款方式' in headers or '交易分类' in headers:
+        source = 'alipay'
+    elif '商品' in headers or '支付方式' in headers or '交易类型' in headers:
+        source = 'wechat'
+    elif '支付宝' in str(filename):
+        source = 'alipay'
+    else:
+        source = 'wechat'
+
+    entries = []
+    skipped_neutral = skipped_zero = 0
+    total = 0
+
+    def cell(row, field):
+        pos = index.get(field)
+        if pos is None or pos >= len(row):
+            return None
+        return row[pos]
+
+    for row_num, row in enumerate(raw_rows, 1):
+        if row is None or all(_cell_text(c) == '' for c in row):
+            continue
+        total += 1
+        try:
+            tx_time = _parse_statement_time(cell(row, 'tx_time'))
+        except ValueError as exc:
+            raise ValueError(f'第 {row_num} 条记录：{exc}')
+        direction = _cell_text(cell(row, 'direction'))
+        amount_text = _cell_text(cell(row, 'amount')).replace('¥', '').replace(',', '').replace('元', '')
+        try:
+            amount = round(float(amount_text), 2)
+        except (TypeError, ValueError):
+            raise ValueError(f'第 {row_num} 条记录金额无法识别：{amount_text or "（空）"}')
+        # 微信「/」与支付宝「不计收支」都不属于收入/支出，跳过；0 元优惠单同样跳过
+        if direction not in ('支出', '收入'):
+            skipped_neutral += 1
+            continue
+        if amount <= 0:
+            skipped_zero += 1
+            continue
+        payment_method = _clean_slash(cell(row, 'payment_method'))
+        status = _clean_slash(cell(row, 'status'))
+        # 微信收款/红包入账时「支付方式」为 /，实际存入零钱，按零钱钱包归属
+        if source == 'wechat' and not payment_method and '零钱' in status:
+            payment_method = '零钱'
+        entries.append({
+            'tx_time': tx_time,
+            'tx_date': tx_time[:10],
+            'kind': 'expense' if direction == '支出' else 'income',
+            'amount': amount,
+            'counterparty': _clean_slash(cell(row, 'counterparty')),
+            'goods': _clean_slash(cell(row, 'goods')),
+            'payment_method': payment_method,
+            'status': status,
+            'trade_no': _cell_text(cell(row, 'trade_no')),
+            'merchant_no': _clean_slash(cell(row, 'merchant_no')),
+            'note': _clean_slash(cell(row, 'note')),
+            'source': source,
+        })
+    stats = {'total': total, 'skipped_neutral': skipped_neutral, 'skipped_zero': skipped_zero}
+    return source, entries, stats
+
+
+def _pick_account(accounts, predicate):
+    matches = [a for a in accounts if predicate(a)]
+    if not matches:
+        return None
+    matches.sort(key=lambda a: (0 if a.get('active') else 1, 0 if a.get('channel') == 'bank' else 1))
+    return matches[0]
+
+
+def _card_bank_token(primary, match):
+    """从带卡号的支付方式前缀里提取银行名，用于尾号重复时消歧。"""
+    prefix = primary[:match.start()]
+    prefix = re.sub(r'^(?:云闪付|支付宝|微信|财付通)\s*[-－—]?\s*', '', prefix.strip())
+    return re.sub(r'(?:储蓄卡|信用卡|借记卡|银行卡|卡)$', '', prefix).strip(' -－—')
+
+
+def _bank_name_matches(account, bank_token):
+    bank = (account.get('bank') or '').strip()
+    if not bank_token or not bank:
+        return False
+    return bank == bank_token or bank_token in bank or bank in bank_token
+
+
+def _resolve_payment_match(accounts, source, payment_method):
+    """按支付方式匹配账户，返回 account / reason / candidates。
+
+    - 带 4 位卡号：先按尾号找候选账户。只有 1 个候选直接匹配（不看银行名）；
+      多个候选时用支付方式里的银行名消歧；仍多个时再按启用状态（仅 1 个启用）；
+      依然无法唯一确定则返回 ambiguous，阻止导入并列出候选，绝不随便猜。
+    - 不带卡号（花呗 / 余额 / 零钱等）：先按账户名 / 机构名匹配，再退回渠道钱包。
+    """
+    empty = {'account': None, 'reason': 'unmatched', 'candidates': []}
+    method = str(payment_method or '').strip()
+    if not method:
+        return empty
+    primary = method.split('&')[0].strip()
+    if not primary:
+        return empty
+    card = PAYMENT_CARD_RE.search(primary)
+    if card:
+        last4 = card.group(1)
+        candidates = []
+        for account in accounts:
+            digits = ''.join(ch for ch in str(account.get('card_number') or '') if ch.isdigit())
+            if digits.endswith(last4):
+                candidates.append(account)
+        if not candidates:
+            return empty
+        if len(candidates) == 1:
+            return {'account': candidates[0], 'reason': None, 'candidates': []}
+        bank_token = _card_bank_token(primary, card)
+        if bank_token:
+            narrowed = [a for a in candidates if _bank_name_matches(a, bank_token)]
+            if not narrowed:
+                return {'account': None, 'reason': 'ambiguous',
+                        'candidates': _account_labels(candidates)}
+            candidates = narrowed
+            if len(candidates) == 1:
+                return {'account': candidates[0], 'reason': None, 'candidates': []}
+        active = [a for a in candidates if a.get('active')]
+        if len(active) == 1:
+            return {'account': active[0], 'reason': None, 'candidates': []}
+        return {'account': None, 'reason': 'ambiguous',
+                'candidates': _account_labels(candidates)}
+    token = primary.replace('云闪付-', '').strip()
+    if token:
+        hit = _pick_account(accounts, lambda a: token in (a.get('bank') or '')
+                            or token in (a.get('card_name') or ''))
+        if hit:
+            return {'account': hit, 'reason': None, 'candidates': []}
+    if source == 'alipay':
+        hit = _pick_account(accounts, lambda a: a.get('channel') == 'alipay')
+        if hit:
+            return {'account': hit, 'reason': None, 'candidates': []}
+    if source == 'wechat':
+        hit = _pick_account(accounts, lambda a: a.get('channel') == 'wechat')
+        if hit:
+            return {'account': hit, 'reason': None, 'candidates': []}
+    return empty
+
+
+def _account_labels(accounts):
+    ordered = sorted(accounts, key=lambda a: (0 if a.get('active') else 1, a.get('id') or 0))
+    return [f"{a.get('bank') or ''} · {a.get('card_name') or ''}".strip(' · ') for a in ordered]
+
+
+def resolve_payment_account(accounts, source, payment_method):
+    return _resolve_payment_match(accounts, source, payment_method)['account']
+
+
+def prepare_import(conn, source, entries, stats):
+    """把解析后的流水与账户/分类/已有单号对齐，生成导入预览或待写入列表。"""
+    accounts = all_accounts(conn)
+    existing_nos = {r['trade_no'] for r in conn.execute(
+        "SELECT trade_no FROM transactions WHERE trade_no IS NOT NULL AND trade_no<>''").fetchall()}
+    seen = set()
+    duplicates = 0
+    unmatched = {}
+    ambiguous = {}
+    unclassified = {}
+    items = []
+
+    for entry in entries:
+        trade_no = entry.get('trade_no') or ''
+        if trade_no and (trade_no in existing_nos or trade_no in seen):
+            duplicates += 1
+            continue
+        if trade_no:
+            seen.add(trade_no)
+        match = _resolve_payment_match(accounts, source, entry.get('payment_method'))
+        account = match['account']
+        if not account:
+            key = entry.get('payment_method') or '（空）'
+            if match['reason'] == 'ambiguous':
+                bucket = ambiguous.setdefault(key, {
+                    'payment_method': key, 'count': 0, 'candidates': match['candidates']})
+                bucket['count'] += 1
+                items.append(dict(entry, account_id=None, account_label='', category='',
+                                  error='卡号尾号对应多个账户'))
+            else:
+                unmatched[key] = unmatched.get(key, 0) + 1
+                items.append(dict(entry, account_id=None, account_label='', category='',
+                                  error='未匹配到账户'))
+            continue
+        account_label = f"{account['bank']} · {account['card_name']}"
+        category = account.get('category_name') or ''
+        error = ''
+        if not category:
+            bucket = unclassified.setdefault(account_label, {
+                'account_id': account['id'], 'account': account_label, 'count': 0})
+            bucket['count'] += 1
+            error = '账户未关联分类'
+        items.append(dict(entry, account_id=account['id'], account_label=account_label,
+                          category=category, error=error))
+
+    pending = [it for it in items if not it['error']]
+    preview_items = [{
+        'tx_time': it['tx_time'], 'tx_date': it['tx_date'], 'kind': it['kind'],
+        'amount': it['amount'], 'counterparty': it['counterparty'], 'goods': it['goods'],
+        'payment_method': it['payment_method'], 'status': it['status'],
+        'trade_no': it['trade_no'], 'merchant_no': it['merchant_no'], 'note': it['note'],
+        'source': it['source'], 'account_id': it['account_id'],
+        'account_label': it['account_label'], 'category': it['category'],
+        'error': it['error'],
+    } for it in items[:15]]
+
+    unmatched_list = [{'payment_method': k, 'count': v} for k, v in unmatched.items()]
+    ambiguous_list = list(ambiguous.values())
+    unclassified_list = list(unclassified.values())
+    plan = {
+        'source': source,
+        'source_label': IMPORT_SOURCE_LABELS.get(source, source),
+        'total': stats['total'],
+        'importable': len(pending),
+        'duplicates': duplicates,
+        'skipped_neutral': stats['skipped_neutral'],
+        'skipped_zero': stats['skipped_zero'],
+        'unmatched': unmatched_list,
+        'ambiguous': ambiguous_list,
+        'unclassified': unclassified_list,
+        'can_import': bool(pending) and not unmatched_list and not ambiguous_list and not unclassified_list,
+        'items': preview_items,
+        'pending': pending,
+    }
+    return plan
+
+
+def _import_public(plan):
+    return {k: v for k, v in plan.items() if k != 'pending'}
+
+
+def _import_block_message(plan):
+    parts = []
+    if plan['unmatched']:
+        parts.append('以下支付方式无法关联已有账户：' + '、'.join(
+            f"{u['payment_method']}（{u['count']} 笔）" for u in plan['unmatched']))
+    if plan.get('ambiguous'):
+        parts.append('以下支付方式卡号尾号对应多个账户，无法唯一确定：' + '、'.join(
+            f"{u['payment_method']}（候选：{' / '.join(u['candidates'])}，{u['count']} 笔）"
+            for u in plan['ambiguous']))
+    if plan['unclassified']:
+        parts.append('以下账户尚未关联分类：' + '、'.join(
+            f"{u['account']}（{u['count']} 笔）" for u in plan['unclassified']))
+    if not parts:
+        return ''
+    return '；'.join(parts) + '。请先到「银行卡管理」处理（补齐或修改账户卡号 / 停用重复账户 / 关联分类）后再重新导入。'
+
+
+@app.post('/api/transactions/import')
+def import_transactions():
+    file = request.files.get('file')
+    if not file or not file.filename:
+        return jsonify(error='请选择要导入的账单文件'), 400
+    blob = file.read(IMPORT_MAX_BYTES + 1)
+    preview_only = str(request.form.get('preview') or request.args.get('preview') or '').lower() in ('1', 'true', 'yes')
+    conn = connect()
+    try:
+        source, entries, stats = parse_statement_file(file.filename, blob)
+        plan = prepare_import(conn, source, entries, stats)
+        if preview_only:
+            return jsonify(ok=True, **_import_public(plan))
+        block_msg = _import_block_message(plan)
+        if block_msg:
+            return jsonify(error=block_msg, **_import_public(plan)), 400
+        if plan['importable'] <= 0:
+            return jsonify(error='没有可导入的新账单（可能已全部导入，或均为不计收支 / 0 元记录）',
+                           **_import_public(plan)), 400
+        for item in plan['pending']:
+            insert_transaction(
+                conn, item['kind'], item['amount'], item['category'], item['tx_date'],
+                item['note'], item['account_id'], mood='', impulse=0,
+                details={k: item.get(k, '') for k in TX_DETAIL_FIELDS})
+        conn.commit()
+        return jsonify(ok=True, source=source, source_label=IMPORT_SOURCE_LABELS.get(source, source),
+                       total=plan['total'], imported=plan['importable'],
+                       duplicates=plan['duplicates'], skipped_neutral=plan['skipped_neutral'],
+                       skipped_zero=plan['skipped_zero'])
+    except ValueError as e:
+        conn.rollback()
+        return jsonify(error=str(e)), 400
+    except Exception as e:
+        conn.rollback()
+        return jsonify(error=f'导入失败：{e}'), 400
+    finally:
+        conn.close()
+
+
 @app.post('/api/transactions')
 def add_transaction():
     d = request.get_json(force=True); conn = connect()
     try:
-        kind, amount, category, tx_date, note, account_id, mood, impulse = validate_transaction(d)
-        tid = insert_transaction(conn, kind, amount, category, tx_date, note, account_id, mood, impulse)
+        p = validate_transaction(conn, d)
+        tid = insert_transaction(conn, p['kind'], p['amount'], p['category'], p['tx_date'],
+                                 p['note'], p['account_id'], p['mood'], p['impulse'],
+                                 details={k: p[k] for k in TX_DETAIL_FIELDS})
         conn.commit()
         return jsonify(ok=True, id=tid)
     except Exception as e:
@@ -2808,15 +3541,20 @@ def edit_transaction(tid):
         if not old:
             raise ValueError('账单不存在')
         tx_effect_reverse(conn, old)
-        kind, amount, category, tx_date, note, account_id, mood, impulse = validate_transaction(d)
+        p = validate_transaction(conn, d, old)
         account_name = '未指定账户'
-        if account_id:
-            a = conn.execute('SELECT bank,card_name FROM accounts WHERE id=?', (account_id,)).fetchone()
+        if p['account_id']:
+            a = conn.execute('SELECT bank,card_name FROM accounts WHERE id=?', (p['account_id'],)).fetchone()
             if not a:
                 raise ValueError('选择的账户不存在')
             account_name = f"{a['bank']} · {a['card_name']}"
-        conn.execute('UPDATE transactions SET kind=?,amount=?,category=?,account=?,tx_date=?,note=?,account_id=?,effect_applied=0,mood=?,impulse=? WHERE id=?',
-                     (kind, amount, category, account_name, tx_date, note, account_id, mood, impulse, tid))
+        conn.execute(
+            'UPDATE transactions SET kind=?,amount=?,category=?,account=?,tx_date=?,note=?,account_id=?,'
+            'effect_applied=0,mood=?,impulse=?,tx_time=?,counterparty=?,goods=?,payment_method=?,status=?,'
+            'trade_no=?,merchant_no=?,source=? WHERE id=?',
+            (p['kind'], p['amount'], p['category'], account_name, p['tx_date'], p['note'],
+             p['account_id'], p['mood'], p['impulse'], p['tx_time'], p['counterparty'], p['goods'],
+             p['payment_method'], p['status'], p['trade_no'], p['merchant_no'], p['source'], tid))
         tx = conn.execute('SELECT * FROM transactions WHERE id=?', (tid,)).fetchone()
         tx_effect_apply(conn, tx)
         conn.commit()
@@ -2838,6 +3576,48 @@ def delete_transaction(tid):
         conn.execute('DELETE FROM transactions WHERE id=?', (tid,))
         conn.commit()
         return jsonify(ok=True)
+    except Exception as e:
+        conn.rollback()
+        return jsonify(error=str(e)), 400
+    finally:
+        conn.close()
+
+@app.post('/api/transactions/batch-delete')
+def batch_delete_transactions():
+    """批量删除账单：在一个事务里撤销每笔账单的余额/信用卡联动后删除。
+
+    任一 id 不存在或校验失败则整批回滚，不会删一半。
+    """
+    d = request.get_json(silent=True) or {}
+    raw_ids = d.get('ids')
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return jsonify(error='请先选择要删除的账单'), 400
+    ids = []
+    for value in raw_ids:
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return jsonify(error='账单编号不正确'), 400
+        if n <= 0:
+            return jsonify(error='账单编号不正确'), 400
+        ids.append(n)
+    ids = list(dict.fromkeys(ids))
+    if len(ids) > 500:
+        return jsonify(error='一次最多批量删除 500 笔账单'), 400
+
+    conn = connect()
+    try:
+        placeholders = ','.join('?' * len(ids))
+        rows = conn.execute(
+            f'SELECT * FROM transactions WHERE id IN ({placeholders})', ids).fetchall()
+        if len(rows) != len(ids):
+            raise ValueError('部分账单不存在或已被删除，请刷新后重试')
+        rows_by_id = {r['id']: r for r in rows}
+        for tid in ids:
+            tx_effect_reverse(conn, rows_by_id[tid])
+            conn.execute('DELETE FROM transactions WHERE id=?', (tid,))
+        conn.commit()
+        return jsonify(ok=True, deleted=len(ids))
     except Exception as e:
         conn.rollback()
         return jsonify(error=str(e)), 400
@@ -3110,7 +3890,7 @@ def create_challenge():
     d = request.get_json(silent=True) or {}
     conn = connect()
     try:
-        p = parse_challenge_payload(d)
+        p = parse_challenge_payload(conn, d)
         cur = conn.execute(
             'INSERT INTO spending_challenges(title,category,start_date,end_date,active) VALUES(?,?,?,?,?)',
             (p['title'], p['category'], p['start_date'], p['end_date'], p['active']))
@@ -3131,7 +3911,7 @@ def update_challenge(challenge_id):
         row = conn.execute('SELECT * FROM spending_challenges WHERE id=?', (challenge_id,)).fetchone()
         if not row:
             raise ValueError('挑战不存在')
-        p = parse_challenge_payload(d, dict(row))
+        p = parse_challenge_payload(conn, d, dict(row))
         conn.execute('UPDATE spending_challenges SET title=?,category=?,start_date=?,end_date=?,active=? WHERE id=?',
                      (p['title'], p['category'], p['start_date'], p['end_date'], p['active'], challenge_id))
         conn.commit()
@@ -3309,12 +4089,6 @@ def settings_page():
     return render_template('settings.html')
 
 
-@app.get('/api-docs')
-def api_docs():
-    return send_from_directory(os.path.join(APP_DIR, 'docs'), 'API.md',
-                               mimetype='text/plain; charset=utf-8')
-
-
 @app.get('/api/export')
 def export_csv():
     conn = connect()
@@ -3329,7 +4103,12 @@ def export_csv():
         kind = request.args.get('kind')
         if kind:
             where.append('kind=?'); params.append(kind)
-        sql = 'SELECT tx_date,kind,category,amount,account,note,mood,impulse FROM transactions'
+        category = request.args.get('category')
+        if category:
+            where.append('category=?'); params.append(category)
+        sql = ('SELECT tx_date,tx_time,kind,category,amount,account,note,mood,impulse,'
+               'counterparty,goods,payment_method,status,trade_no,merchant_no,source '
+               'FROM transactions')
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
         sql += ' ORDER BY tx_date,id'
@@ -3339,11 +4118,15 @@ def export_csv():
     finally:
         conn.close()
     output = io.StringIO(); writer = csv.writer(output)
-    writer.writerow(['日期','类型','分类','金额','账户','备注','心情','冲动消费'])
+    writer.writerow(['日期','类型','分类','金额','账户','备注','心情','冲动消费',
+                     '交易时间','交易对方','商品','支付方式','交易状态','交易单号','商户单号','来源'])
     for r in rows:
         mood = MOOD_MAP.get(r['mood'], {}).get('label', '')
         writer.writerow([r['tx_date'],'收入' if r['kind'] == 'income' else '支出',r['category'],
-                         r['amount'],r['account'],r['note'],mood,'是' if r['impulse'] else ''])
+                         r['amount'],r['account'],r['note'],mood,'是' if r['impulse'] else '',
+                         r['tx_time'] or '', r['counterparty'] or '', r['goods'] or '',
+                         r['payment_method'] or '', r['status'] or '', r['trade_no'] or '',
+                         r['merchant_no'] or '', CHANNEL_LABELS.get(r['source'] or '', '')])
     mem = io.BytesIO(output.getvalue().encode('utf-8-sig'))
     return send_file(mem, mimetype='text/csv', as_attachment=True, download_name='个人账单.csv')
 
@@ -3392,7 +4175,7 @@ def save_model_config():
         return jsonify(error=f'保存失败：{e}'), 500
     finally:
         conn.close()
-    # 配置写入数据库后立即生效，后续请求直接读取，无需重启或重建容器
+    # 配置写入数据库后立即生效，后续请求直接读取，无需重启
     return jsonify(ok=True, message='已保存，下一次生成会立刻使用新配置',
                    config=config_public(load_ai_config()))
 
@@ -3436,4 +4219,8 @@ def too_large(_e):
     return jsonify(error='文件过大：封面图不能超过 5MB，备份文件不能超过 64MB'), 413
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5009, debug=True, use_reloader=True)
+    # 本地个人应用：默认只监听本机回环地址，避免把开启调试器的端口暴露到局域网。
+    # 需要手机等局域网设备访问时，可设置环境变量 APP_HOST=0.0.0.0 后启动。
+    app.run(host=os.environ.get('APP_HOST', '127.0.0.1'),
+            port=int(os.environ.get('APP_PORT', '5009')),
+            debug=True, use_reloader=True)

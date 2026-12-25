@@ -1,6 +1,6 @@
 # 个人账本 · Personal Ledger
 
-Flask + SQLite 的本地个人财务管理系统，默认访问 http://localhost:5009。
+Flask + SQLite 的单用户本地个人财务管理系统，默认访问 http://localhost:5009 。
 
 ## 功能
 
@@ -15,19 +15,22 @@ Flask + SQLite 的本地个人财务管理系统，默认访问 http://localhost
   - 列表视图下进入排序会自动切到网格，退出后还原。
   - 筛选状态下排序只影响可见账户 / 可见机构，其余槽位不动。
   - 顺序存库并按之展示；`Alt + ↑ / ↓` 可键盘微调（组头聚焦时移动机构）。
-- **账单**：收入/支出记录，可按月或按日筛选，可关联账户，自动模式下联动余额或信用卡欠款；可选记录心情 emoji 与「冲动消费」标记。列表为**服务端分页**（每页 10 / 20 / 50 / 100 条），筛选条件写入 URL，刷新后原样恢复。日期框两侧有 **‹ ›** 按钮，按月时翻上一月 / 下一月，按日时翻上一天 / 下一天。
+- **分类管理**：在「账单」页点「分类管理」可自行新增、重命名、删除分类；新建银行卡 / 账户时必须关联一个分类，新增账单时分类默认不选，选择账户后自动回显该账户关联的分类（仍可改选）。分类被账单或账户使用时禁止删除，重命名会同步历史账单。
+- **账单**：收入/支出记录，可按月或按日筛选，可关联账户，自动模式下联动余额或信用卡欠款；可选记录心情 emoji 与「冲动消费」标记。类型、金额、分类、账户、日期为必填，备注 / 心情 / 冲动消费可选。列表为**服务端分页**（每页 10 / 20 / 50 / 100 条），筛选条件写入 URL，刷新后原样恢复。日期框两侧有 **‹ ›** 按钮，按月时翻上一月 / 下一月，按日时翻上一天 / 下一天。每条账单还可记录交易时间、交易对方、商品、支付方式、交易状态、交易单号、商户单号等流水明细。
+- **账单批量删除**：在账单列表勾选当页多笔账单后，可一键批量删除；会自动撤销每笔账单对应的账户余额 / 信用卡欠款联动，整批要么全部成功、要么全部回滚。
+- **微信 / 支付宝流水导入**：「账单 → 导入流水」支持微信支付账单 `.xlsx` 与支付宝交易明细 `.xlsx / .csv`，两类账单统一规范为同一组字段。导入时按「支付方式」自动匹配已有账户：带 4 位卡号的按卡号尾号匹配（不要求银行名一致），尾号对应多个账户时再用支付方式中的银行名消歧，仍无法唯一确定（例如同银行同尾号且都启用）会列出候选并阻止导入；花呗 / 余额 / 零钱等无卡号方式先按账户名匹配、匹配不到归入对应渠道钱包（支付宝 / 微信），并按账户关联分类自动归类；带卡号却找不到对应账户或账户未关联分类时同样列出原因并阻止导入。不计收支、0 元记录跳过，交易单号自动去重，导入前可预览。
 - **转账**：账户互转；借记卡/电子钱包向信用卡转账视为还款，不计入消费。
 - **财务统计**：收支结构、资产负债、额度使用；支持按月 / 按日查看，一键调用模型生成对应月份或所选日期的财务分析报告（流式输出、复制、导出）。账户资产与负债按金额降序排成资产 / 负债两组，每组带占比条与合计，净资产与负债率放在标题行，零余额账户折叠成一行备注。
 - **金钱实验室**：四个偏行为观察的趣味功能——冷静室（冲动消费倒计时 + 省下钱罐 + 无支出挑战）、情绪账本（心情 × 支出 / 冲动消费 / SBTI 人格）、平行人生（少花与复利模拟）、时间胶囊（写给未来自己的信）。
 - **AI 毒舌管家**：统计页可让模型用毒舌但善良的方式吐槽当月账单，纯属娱乐。
 - **AI 事实校验**：报表与管家共用同一份 fact pack（含 66 笔明细与 27 条备注），生成后自动核对金额、比例与高风险结论（超限 / 月光 / 冲动消费），冲突时按清单重试一次，仍冲突则改为确定性摘要，保证展示内容与账本一致。
-- **模型可配置**：设置页填写云端 OpenAI 兼容接口（服务地址、模型名、API Key、温度、超时）；支持连接测试，保存后立即生效，不需重建容器；密钥只写不读。仅支持云端 API，不含本地模型。
-- **设置与备份**：`/settings` 配置 AI 模型、下载数据库+封面 zip、上传恢复（自动备份原库）、PWA 安装、API 文档入口。模型配置存在数据库 `app_settings` 表，随备份一起迁移。
+- **模型可配置**：设置页填写云端 OpenAI 兼容接口（服务地址、模型名、API Key、温度、超时）；支持连接测试，保存后立即生效，无需重启；密钥只写不读。仅支持云端 API，不含本地模型。
+- **设置与备份**：`/settings` 配置 AI 模型、下载数据库+封面 zip、上传恢复（自动备份原库）、PWA 安装。模型配置存在数据库 `app_settings` 表，随备份一起迁移。
 - **PWA**：可安装到桌面；Service Worker 只缓存静态资源，账本页面与 API 永不缓存。
 - **访问密码**：进入网站需输入密码（默认 `123456`），验证后长期保持登录；右上角「锁定网站」可立即退出并回到密码页。
 - **数据在本地**：账本与封面存在本机 SQLite；只有生成报告 / 吐槽时会把当月汇总事实发给所配置的云端模型。
 
-> 账单 CSV 导入功能已移除；`/api/export` 账单导出保留。
+> 旧版通用 CSV 账单导入已移除，改为微信 / 支付宝流水导入；`/api/export` 账单导出保留并增加流水明细列。
 
 ## 按日查看
 
@@ -47,64 +50,50 @@ Flask + SQLite 的本地个人财务管理系统，默认访问 http://localhost
 
 - 右上角 ⚙ 设置页：下载 `ledger.db` + 封面的备份 zip；上传 zip 恢复数据（需要再次输入访问密码，恢复前自动备份当前数据库）。
 - PWA：在 Chrome/Edge 中打开 localhost 后可通过设置页安装到桌面；Service Worker 只缓存 CSS/JS/图标和离线页，不缓存账本页面或 API。
-- API 文档：`/api-docs` 或仓库内 [docs/API.md](docs/API.md)。
 - CI：`.github/workflows/tests.yml` 在 push / PR 时运行全部 unittest。
 
 ## 访问密码
 
-进入任何页面或接口前都需要输入访问密码，默认 **`123456`**。验证成功后登录状态会保持（长期有效并随访问自动续期），重启容器也不会丢失；点击右上角 **「锁定网站」** 会立即轮换服务端锁令牌并清除本机登录状态，所有已登录浏览器都会失效，按浏览器「后退」也无法看到缓存的账本页面。
+进入任何页面或接口前都需要输入访问密码，默认 **`123456`**。验证成功后登录状态会保持（长期有效并随访问自动续期），重启程序也不会丢失；点击右上角 **「锁定网站」** 会立即轮换服务端锁令牌并清除本机登录状态，所有已登录浏览器都会失效，按浏览器「后退」也无法看到缓存的账本页面。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `APP_PASSWORD` | `123456` | 网站访问密码 |
 | `SECRET_KEY` | 自动生成 | 会话签名密钥；未配置时保存到 `data/.secret_key` |
+| `APP_HOST` | `127.0.0.1` | 监听地址；改为 `0.0.0.0` 可供局域网设备访问 |
+| `APP_PORT` | `5009` | 监听端口 |
 
-修改密码：在 `.env` 中设置 `APP_PASSWORD=你的密码`，然后执行 `docker compose up -d --force-recreate`（`docker restart` 不会更新环境变量）。
+修改密码：复制 `.env.example` 为 `.env`，设置 `APP_PASSWORD=你的密码`，然后重启程序即生效。`.env` 不会提交到仓库。
 
 登录令牌保存在 `data/.auth_token`，会话密钥保存在 `data/.secret_key`；删除 `data/.auth_token` 等同于强制所有设备重新输入密码。
 
 > 这是单用户本地账本，密码只用于防止他人随手打开网站，不是完整的账号体系；请勿把 5009 端口直接暴露到公网。
 
-## 数据与迁移（克隆即恢复）
-
-这是个人自用项目，**账本数据跟着仓库走**：
-
-| 提交进仓库的内容 | 说明 |
-| --- | --- |
-| `data/ledger.db` | 全部账单、账户、转账、AI 配置（`app_settings`） |
-| `data/.secret_key` / `data/.auth_token` | 会话签名密钥与登录令牌，沿用后登录状态一致 |
-| `static/uploads/covers/` | 账户封面图 |
-
-换电脑的完整流程：
-
-```bat
-git clone https://github.com/Strhao123/bank.git
-cd bank
-docker compose up -d --build        :: 或 pip install -r requirements.txt && python app.py
-```
-
-打开 http://localhost:5009 输入密码，账本与现在这台机器完全一致。
-
-> 因此**仓库必须保持 Private**：数据库里含本机 AI 的 API Key 与全部私人账目。
-> `.gitignore` 只排除运行期旁写文件（`*.db-wal` / `*.db-shm`）和 `data/*.bak-*` 临时备份，
-> 推送前若发现 `data/ledger.db` 有改动，说明有新的记账，正常提交即可。
-
 ## 启动
 
-### Docker（推荐）
+无需 Docker，本地 Python 直接运行（需要 Python 3.10+）：
 
 ```bat
-docker compose up -d --build
-```
-
-浏览器打开 http://localhost:5009 。
-
-### 本地 Python
-
-```bat
+python -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements.txt
 python app.py
 ```
+
+Linux / macOS 把激活命令换成 `source .venv/bin/activate`。浏览器打开 http://localhost:5009 。
+
+程序默认只监听本机 `127.0.0.1:5009`；需要手机等局域网设备访问时，在 `.env` 中设置 `APP_HOST=0.0.0.0`（或启动前 `set APP_HOST=0.0.0.0`），端口可用 `APP_PORT` 调整。
+
+可选配置：复制 `.env.example` 为 `.env`，按需修改访问密码、云端模型默认值、监听地址等；程序启动时自动读取 `.env`，已有的系统环境变量优先级更高。
+
+## 数据与隐私
+
+- 账本数据库：`data/ledger.db`；上传的封面图：`static/uploads/covers/`。两者都在 `.gitignore` 中，**不会被提交到 Git**。
+- 数据库的 `app_settings` 表里会保存云端模型的 API Key（明文），并包含全部账单、账户、备注等私人数据。备份、分享或推送到远程前请确认没有把 `data/` 或上传目录加入版本控制。
+- 可以用设置页的「下载备份 zip」做仓库外备份；也可以直接备份 `data/` 目录与 `static/uploads/covers/`。
+- 首次启动会自动创建数据库并补齐字段（`channel`、`channel_account`、`monthly_limit`、`cover_image`、`mood`、`impulse`、`tx_time`、`counterparty`、`goods`、`payment_method`、`status`、`trade_no`、`merchant_no`、`source`、`accounts.category_id` 等）和新表（`categories`、`cooling_items`、`time_capsules`、`spending_challenges`）；旧账户首次迁移时按名称 / 用途自动补一个默认分类（之后可在银行卡页修改）。
+- 迁移旧数据：先停止正在运行的账本程序，备份并复制旧 `data/ledger.db` 到本项目 `data/` 后再启动。
+- 账户说明：微信 / 支付宝按“电子钱包”处理，计入借记类资产，可参与转账与账单关联。
 
 ## 云端模型
 
@@ -125,56 +114,27 @@ python app.py
 
 > 生成报告时会把当月账本的汇总事实（收支、分类、账户、备注等）发给所配置的服务商，其余数据仅保存在本机。
 
-## 数据与升级
-
-- 数据库：`data/ledger.db`；上传的封面图：`static/uploads/covers/`。
-- **真实账本数据随仓库一起提交**：`data/ledger.db`、`data/.secret_key`、`data/.auth_token`、`static/uploads/covers/` 都已纳入版本管理，换电脑 clone 后打开即是同一份账本；因此仓库必须保持 Private。`.gitignore` 只排除 `*.db-wal`、`*.db-shm` 和 `data/*.bak-*` 这些运行期副产物。也可以用设置页的「下载备份 zip」做仓库外的额外备份。
-- 首次启动会自动补齐新字段（`channel`、`channel_account`、`monthly_limit`、`cover_image`、`mood`、`impulse` 等）和新表（`cooling_items`、`time_capsules`、`spending_challenges`），不会清空旧账单。
-- 迁移旧数据时请先停止旧容器，备份并复制原 `data/ledger.db` 到本项目 `data/`。
-- 账户说明：微信 / 支付宝按“电子钱包”处理，计入借记类资产，可参与转账与账单关联。
-
-## 版本保存与 GitHub 推送
-
-双击 `save-version.bat`：
-
-1. 输入版本号（例如 `v2.1`），不能为空、不能重复、不能含空格；
-2. 先跑 `scripts/snapshot_db.py` 给 `data/ledger.db` 做一致性快照（应用开着也没关系，快照失败会中止，避免推上去一份不完整的库）；
-3. `git add -A`、提交、打 annotated tag；没有新改动时只推送、不新建提交、不重复打 tag；
-4. 把 `main` 分支和该版本 tag 推送到 `https://github.com/Strhao123/bank.git`。
-
-> 点一次就完成"提交 + 推送"，不需要再开命令行。
-
-首次推送需要登录 GitHub（浏览器授权或 Personal Access Token）。如果本机使用 Clash 等本地代理，脚本会检测 `127.0.0.1:12000` 并自动设置 `HTTPS_PROXY`；代理端口不同可先设置环境变量 `GIT_PROXY`，例如：
-
-```bat
-set GIT_PROXY=http://127.0.0.1:7890
-save-version.bat
-```
-
-本地仓库已配置 `origin` 指向上述 GitHub 地址。`rollback.bat` 仍只做本地版本回滚，不涉及远程仓库。
-
 ## 测试
 
 ```bat
 python -m unittest discover -s tests -v
 ```
 
-覆盖：新增账户启用/停用状态、月限额与本月用量、渠道字段兼容、封面图上传与删除、卡片排序与机构排序接口、账单 / 统计 / 导出按日筛选、按日报告 Prompt、访问密码与锁定、金钱实验室（心情/冲动、冷静室决策与余额联动、平行人生聚合、时间胶囊、无支出挑战、SBTI 人格匹配与 27 型图鉴、盲盒）、AI 管家 Prompt、备份恢复与 PWA 路由、导入接口已移除。
+覆盖：新增账户启用/停用状态、月限额与本月用量、渠道字段兼容、封面图上传与删除、卡片排序与机构排序接口、账单 / 统计 / 导出按日筛选、按日报告 Prompt、访问密码与锁定、金钱实验室（心情/冲动、冷静室决策与余额联动、平行人生聚合、时间胶囊、无支出挑战、SBTI 人格匹配与 27 型图鉴、盲盒）、AI 管家 Prompt、备份恢复与 PWA 路由、流水导入、账单批量删除等。
 
 ## 目录
 
 ```
 app.py                  Flask 路由、SQLite 迁移、云端模型流式代理
-scripts/snapshot_db.py  提交前给 ledger.db 做一致性快照（save-version.bat 调用）
+requirements.txt        Python 依赖
 templates/              Jinja2 页面（含 lab.html 金钱实验室、settings.html）
 static/css/             视觉规范与页面组件（含 lab.css / settings.css）
 static/js/              页面逻辑（accounts.js / modules.js / transactions.js / lab.js / sbti-art.js / settings.js）
 static/sbti/            SBTI 27 型插画（face 角色方图 / card 官方结果卡 / art.json 映射）
 static/sw.js            Service Worker（只缓存静态资源）
 static/icons/           PWA 图标
-docs/API.md             接口文档（也可访问 /api-docs）
-.github/workflows/      GitHub Actions 测试
-static/uploads/covers/  账户封面图（已随仓库提交）
 tests/                  接口回归测试
-data/ledger.db          SQLite 数据库（已随仓库提交）
+.github/workflows/      GitHub Actions 测试
+data/                   本地数据库（已被 .gitignore 排除）
+static/uploads/covers/  本地账户封面图（已被 .gitignore 排除）
 ```

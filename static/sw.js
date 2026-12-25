@@ -1,5 +1,5 @@
 /* 个人账本 PWA：只缓存静态资源，不缓存账本页面与 API */
-const CACHE = 'ledger-static-v8';
+const CACHE = 'ledger-static-v13';
 const STATIC_ASSETS = [
   '/static/css/common.css',
   '/static/css/modules.css',

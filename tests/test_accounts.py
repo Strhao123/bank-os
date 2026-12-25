@@ -48,9 +48,17 @@ class AccountApiTest(unittest.TestCase):
         conn.commit()
         conn.close()
 
+    def default_category_id(self):
+        conn = self.m.connect()
+        row = conn.execute('SELECT id FROM categories ORDER BY sort_order, id LIMIT 1').fetchone()
+        conn.close()
+        self.assertIsNotNone(row, '分类表应有默认分类')
+        return row['id']
+
     def create_account(self, **overrides):
         payload = {'bank': '招商银行', 'card_name': '日常卡', 'card_type': 'debit',
-                   'channel': 'bank', 'active': 1}
+                   'channel': 'bank', 'active': 1,
+                   'category_id': self.default_category_id()}
         payload.update(overrides)
         res = self.client.post('/api/accounts', json=payload)
         self.assertEqual(res.status_code, 200, res.get_json())
@@ -75,14 +83,17 @@ class AccountApiTest(unittest.TestCase):
         self.assertEqual(self.get_account(aid)['active'], 0)
 
     def test_create_defaults_to_enabled(self):
-        res = self.client.post('/api/accounts', json={'bank': '工商银行', 'card_name': '工资卡'})
+        res = self.client.post('/api/accounts', json={
+            'bank': '工商银行', 'card_name': '工资卡',
+            'category_id': self.default_category_id()})
         self.assertEqual(res.status_code, 200, res.get_json())
         aid = res.get_json()['id']
         self.assertEqual(self.get_account(aid)['active'], 1)
 
     def test_create_returns_requested_active_state(self):
         res = self.client.post('/api/accounts', json={
-            'bank': '建设银行', 'card_name': '储蓄卡', 'active': 0})
+            'bank': '建设银行', 'card_name': '储蓄卡', 'active': 0,
+            'category_id': self.default_category_id()})
         self.assertEqual(res.get_json()['active'], 0)
 
     def test_update_active_flag(self):
@@ -95,7 +106,8 @@ class AccountApiTest(unittest.TestCase):
 
     def test_invalid_active_value_rejected(self):
         res = self.client.post('/api/accounts', json={
-            'bank': '中国银行', 'card_name': '测试', 'active': 'maybe'})
+            'bank': '中国银行', 'card_name': '测试', 'active': 'maybe',
+            'category_id': self.default_category_id()})
         self.assertEqual(res.status_code, 400)
         self.assertIn('启用状态', res.get_json()['error'])
 
@@ -141,7 +153,8 @@ class AccountApiTest(unittest.TestCase):
 
     def test_negative_monthly_limit_rejected(self):
         res = self.client.post('/api/accounts', json={
-            'bank': '农业银行', 'card_name': '测试', 'monthly_limit': -1})
+            'bank': '农业银行', 'card_name': '测试', 'monthly_limit': -1,
+            'category_id': self.default_category_id()})
         self.assertEqual(res.status_code, 400)
 
     # ---------- 第 2 题：微信 / 支付宝渠道 ----------
@@ -174,7 +187,8 @@ class AccountApiTest(unittest.TestCase):
 
     def test_invalid_channel_rejected(self):
         res = self.client.post('/api/accounts', json={
-            'bank': '某银行', 'card_name': '测试', 'channel': 'paypal'})
+            'bank': '某银行', 'card_name': '测试', 'channel': 'paypal',
+            'category_id': self.default_category_id()})
         self.assertEqual(res.status_code, 400)
 
     # ---------- 第 4 题：封面图 ----------

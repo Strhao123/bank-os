@@ -1,29 +1,25 @@
-# 这是一个「数据随仓库」的个人项目：data/ledger.db、data/.secret_key、
-# data/.auth_token 和 static/uploads/covers/ 都会提交，为了换电脑 clone 后
-# 打开就是同一份账本。因此仓库必须保持 Private。
+# 本地运行数据（个人账本、密钥、封面图）绝不提交
+/data/
+/static/uploads/
 
-# 只忽略数据库的运行期旁写文件与临时备份
-*.db-wal
-*.db-shm
-data/*.bak-*
-data/.ledger.snapshot
-
-# Python 缓存
-__pycache__/
-*.py[cod]
-
-# 虚拟环境
-venv/
-.venv/
-
-# 真实环境变量（模板 .env.example 会提交）
+# 真实环境变量（只提交模板 .env.example）
 .env
 .env.*
 !.env.example
 
-# 日志和临时文件
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# 日志与临时文件
 *.log
 *.tmp
 
-# WorkBuddy 本地工作记录，不属于项目交付物
+# 本地工具/agent 记录
 .workbuddy/
+
+# 操作系统杂项
+.DS_Store
+Thumbs.db

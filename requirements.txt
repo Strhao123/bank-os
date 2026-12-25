@@ -1,3 +1,5 @@
 Flask>=3.0,<4.0
+# 读取微信支付的 .xlsx 账单流水
+openpyxl>=3.1
 # Windows 等没有系统 tzdata 的环境靠它提供 IANA 时区，保证 created_at 换算正确
 tzdata>=2024.1

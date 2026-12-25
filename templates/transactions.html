@@ -14,14 +14,19 @@
       <input type="date" id="txDay" class="hidden" aria-label="账单日期">
       <button type="button" class="date-step" id="txNextPeriod" aria-label="下一条" title="下一条">›</button>
     </div>
-    <select id="txKind">
+    <select id="txKind" aria-label="收支类型">
       <option value="">全部类型</option>
       <option value="income">收入</option>
       <option value="expense">支出</option>
     </select>
-    <input id="txSearch" placeholder="搜索备注或分类">
+    <select id="txCategoryFilter" aria-label="分类筛选">
+      <option value="">全部分类</option>
+    </select>
+    <input id="txSearch" placeholder="搜索交易对方、商品、备注或单号">
   </div>
   <div class="toolbar-actions">
+    <button class="btn btn-secondary" type="button" onclick="openCategoryModal()">分类管理</button>
+    <button class="btn btn-secondary" type="button" onclick="openImportModal()">导入流水</button>
     <a class="btn btn-secondary" id="txExport" href="/api/export">导出 CSV</a>
     <button class="btn btn-primary" onclick="openTxForm()">＋ 添加账单</button>
   </div>
@@ -32,10 +37,20 @@
     <h3>账单明细</h3>
     <span class="subtle" id="txSummary"></span>
   </div>
+  <div class="tx-batch-bar hidden" id="txBatchBar">
+    <span class="tx-batch-info">已选 <b id="txBatchCount">0</b> 笔账单</span>
+    <div class="tx-batch-actions">
+      <button type="button" class="btn btn-danger btn-tiny" onclick="batchDeleteTransactions()">批量删除</button>
+      <button type="button" class="btn btn-ghost btn-tiny" onclick="clearTxSelection()">取消选择</button>
+    </div>
+  </div>
   <div class="table-wrap">
-    <table>
+    <table class="tx-table">
       <thead>
-        <tr><th>日期</th><th>类型</th><th>分类</th><th>金额</th><th>账户</th><th>备注</th><th>记录时间</th><th>操作</th></tr>
+        <tr>
+          <th class="tx-check-col"><input type="checkbox" id="txSelectAll" aria-label="全选本页账单" title="全选本页"></th>
+          <th>日期 / 记录时间</th><th>类型</th><th>分类</th><th>交易对方 / 商品</th><th>金额</th><th>账户 / 支付方式</th><th>状态</th><th>备注</th><th>操作</th>
+        </tr>
       </thead>
       <tbody id="txRows"></tbody>
     </table>
@@ -59,21 +74,38 @@
   </div>
 </div>
 
+<!-- 新增 / 编辑账单 -->
 <div class="modal-backdrop" id="txModal">
-  <div class="modal modal-small">
+  <div class="modal tx-modal">
     <div class="modal-head">
       <h3 id="txModalTitle">新增账单</h3>
-      <button class="close-btn" onclick="closeModal('txModal')">×</button>
+      <button class="close-btn" type="button" onclick="closeModal('txModal')" aria-label="关闭">×</button>
     </div>
     <form id="txForm">
       <input type="hidden" id="txId">
       <div class="form-grid">
-        <label>类型<select id="txType"><option value="expense">支出</option><option value="income">收入</option></select></label>
-        <label>金额<input type="number" step="0.01" min="0.01" id="txAmount" required></label>
-        <label>分类<select id="txCategory"></select></label>
-        <label>账户<select id="txAccount"><option value="">不关联账户</option></select></label>
+        <label>类型<select id="txType" required><option value="expense">支出</option><option value="income">收入</option></select></label>
+        <label>金额（元）<input type="number" step="0.01" min="0.01" id="txAmount" required placeholder="0.00"></label>
+        <label>分类<select id="txCategory" required></select></label>
+        <label>账户<select id="txAccount" required></select></label>
         <label>日期<input type="date" id="txDate" required></label>
-        <label class="full">备注<input id="txNote" placeholder="可选"></label>
+        <label>交易时间（可选）<input type="datetime-local" step="1" id="txTime"></label>
+        <div class="full tx-cat-hint hidden" id="txCategoryHint"></div>
+        <div class="full tx-detail-section">
+          <div class="tx-detail-head">
+            <span>流水明细 <small class="subtle">可选 · 导入微信 / 支付宝账单时自动带出</small></span>
+            <span class="tx-source-badge hidden" id="txSourceBadge"></span>
+          </div>
+          <div class="form-grid">
+            <label>交易对方<input id="txCounterparty" maxlength="120" placeholder="付款方 / 收款方"></label>
+            <label>商品<input id="txGoods" maxlength="300" placeholder="商品或商品说明"></label>
+            <label>支付方式<input id="txPaymentMethod" maxlength="120" placeholder="如：招商银行储蓄卡(3908)"></label>
+            <label>交易状态<input id="txStatus" maxlength="60" placeholder="如：交易成功"></label>
+            <label>交易单号<input id="txTradeNo" maxlength="80"></label>
+            <label>商户单号<input id="txMerchantNo" maxlength="80"></label>
+          </div>
+        </div>
+        <label class="full">备注<input id="txNote" maxlength="500" placeholder="可选"></label>
         <div class="full mood-field">
           <span class="field-label">此刻心情 <small class="subtle">可选</small></span>
           <input type="hidden" id="txMood">
@@ -83,9 +115,51 @@
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal('txModal')">取消</button>
-        <button class="btn btn-primary">保存账单</button>
+        <button class="btn btn-primary" type="submit">保存账单</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- 分类管理 -->
+<div class="modal-backdrop" id="categoryModal">
+  <div class="modal modal-small category-modal">
+    <div class="modal-head">
+      <h3>分类管理</h3>
+      <button class="close-btn" type="button" onclick="closeModal('categoryModal')" aria-label="关闭">×</button>
+    </div>
+    <p class="cat-modal-tip">分类由你自行维护。新建银行卡 / 账户时必须关联一个分类；新增账单时分类默认不选，选择账户后会自动回显该账户关联的分类，仍可手动改选。</p>
+    <form id="categoryAddForm" class="cat-add-form">
+      <input id="categoryNewName" maxlength="24" placeholder="输入新分类名称，如：宠物" autocomplete="off" required>
+      <button class="btn btn-primary" type="submit">添加分类</button>
+    </form>
+    <div class="cat-list" id="categoryList"></div>
+    <div class="cat-empty hidden" id="categoryEmpty">还没有分类，在上方输入名称添加一个吧。</div>
+    <p class="field-hint">正在被账单、账户、冷静室或挑战使用的分类不能直接删除，但可以重命名（历史记录会同步更新）。</p>
+  </div>
+</div>
+
+<!-- 导入流水 -->
+<div class="modal-backdrop" id="importModal">
+  <div class="modal tx-modal import-modal">
+    <div class="modal-head">
+      <h3>导入微信 / 支付宝流水</h3>
+      <button class="close-btn" type="button" onclick="closeModal('importModal')" aria-label="关闭">×</button>
+    </div>
+    <div class="import-pick">
+      <label class="import-file-label">选择账单文件
+        <input type="file" id="importFile" accept=".xlsx,.csv">
+      </label>
+      <p class="field-hint">支持微信支付账单（.xlsx）与支付宝交易明细（.xlsx / .csv）；旧版 .xls 请先另存为 .xlsx。<br>
+        带卡号的支付方式按括号内 4 位卡号匹配账户；若尾号对应多个账户，会用支付方式中的银行名消歧，仍无法唯一确定（或候选都启用）时会列出候选并阻止导入。花呗、余额等无卡号方式先按账户名匹配，匹配不到则归入对应渠道钱包（支付宝 / 微信）。<br>
+        带卡号却找不到尾号对应账户、或账户未关联分类时会阻止导入。「不计收支」与 0 元记录会自动跳过；相同交易单号不会重复导入。</p>
+    </div>
+    <div id="importStatus" class="import-status hidden"></div>
+    <div id="importPreview" class="import-preview hidden"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-secondary" onclick="closeModal('importModal')">取消</button>
+      <button type="button" class="btn btn-primary" id="importConfirm" disabled onclick="confirmImport()">确认导入</button>
+    </div>
   </div>
 </div>
 {% endblock %}

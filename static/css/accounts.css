@@ -607,3 +607,7 @@
   .acc-cover-side{min-width:0}
   .acc-group-head .acc-group-sum{display:none}
 }
+
+/* 账户关联的默认分类（悬停详情层） */
+.acc-d-cat{margin:5px 0 1px;justify-content:flex-start;gap:4px}
+.acc-d-sub b.neg{color:#F2A6A2}

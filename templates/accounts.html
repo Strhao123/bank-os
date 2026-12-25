@@ -88,6 +88,10 @@
           <label class="acc-field hidden" id="channelAccountWrap">微信 / 支付宝账号
             <input id="channelAccount" autocomplete="off" maxlength="64" placeholder="手机号、邮箱或微信号">
           </label>
+          <label class="acc-field">关联分类
+            <select id="accountCategory" required></select>
+            <span class="field-hint">必选。新增账单选择该账户时会自动回显此分类，仍可手动改选。</span>
+          </label>
           <label class="acc-field" id="cardTypeWrap">账户类型
             <select id="cardType"><option value="debit">借记卡</option><option value="credit">信用卡</option></select>
           </label>
